@@ -743,3 +743,61 @@ test('daemonRestarted：取不到 instance_id 时不瞎判', async () => {
   assert.equal(daemonRestarted('a', null), false)
   assert.equal(daemonRestarted(null, null), false)
 })
+
+// ── HL-BTUFCR 回归：daemon 重启换 token 或冷启动窗口期 ECONNREFUSED 时的自愈重试 ──
+
+test('daemonFetch：命中 401（旧缓存 token 失步）或 ECONNREFUSED 时自动清缓存重试', async () => {
+  const { daemonFetch, invalidateDaemonToken } = await import('../app/lib/atomcode/daemon.ts')
+  invalidateDaemonToken()
+  const orig = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = (async () => {
+      calls++
+      if (calls === 1) {
+        const err: any = new TypeError('fetch failed')
+        err.cause = { code: 'ECONNREFUSED' }
+        throw err
+      }
+      if (calls === 2) {
+        return new Response('', { status: 401 })
+      }
+      return new Response(JSON.stringify({ id: '9cb605cc-b0f9-4b79-a122-6eacf23a1b9a' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as any
+
+    const r = await daemonFetch('POST', '/sessions', {}, 10_000)
+    assert.equal(r.ok, true)
+    assert.equal(r.status, 201)
+    assert.equal(r.data?.id, '9cb605cc-b0f9-4b79-a122-6eacf23a1b9a')
+    assert.equal(calls, 3)
+  } finally {
+    globalThis.fetch = orig
+  }
+})
+
+test('handleAtomcode：GET /session 在 daemon 不可达时返回 502 而非伪造 200 空列表', async () => {
+  const { handleAtomcode } = await import('../app/lib/atomcode/index.ts')
+  const orig = globalThis.fetch
+  try {
+    globalThis.fetch = (async () => new Response('', { status: 502 })) as any
+    const req = new Request('http://localhost:3100/api/opencode/session', {
+      method: 'GET',
+      headers: { Authorization: 'Bearer user-jwt' },
+    })
+    const resp = await handleAtomcode(req, ['session'], {
+      bearerOf: () => 'user-jwt',
+      hermes: async () => ({ ok: true, status: 200, data: { session_ids: ['d23d5d0e-0663-4bf6-b27c-b11749f8a671'] } }),
+      json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
+      imagePartsToText: async (p) => p,
+    })
+    assert.equal(resp.status, 502)
+    const data = await resp.json()
+    assert.equal(data.error, 'upstream_unreachable')
+  } finally {
+    globalThis.fetch = orig
+  }
+})
+

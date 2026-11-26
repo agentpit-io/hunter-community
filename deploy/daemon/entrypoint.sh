@@ -97,6 +97,10 @@ else
 fi
 
 # ── 2. 起 daemon ─────────────────────────────────────────────────────────────
+# 启动前先清理持久卷上可能残留的旧实例 token 文件，避免 web 容器在 daemon 重生前读到上一次启动的过期 token
+TOKEN_SRC="${ATOMCODE_HOME}/daemon-${INTERNAL_PORT}.json"
+rm -f "$TOKEN_SRC" "${TOKEN_DIR}/daemon-token" "${TOKEN_DIR}/daemon.json" 2>/dev/null || true
+
 cd "$WORKSPACE"
 log "启动 daemon：回环 127.0.0.1:${INTERNAL_PORT}，工作目录 ${WORKSPACE}"
 atomcode daemon --port "$INTERNAL_PORT" --idle-timeout 0 --no-telemetry &
@@ -135,48 +139,67 @@ for i in $(seq 1 "$BOOT_TIMEOUT"); do
 done
 
 # ── 4. 发布 token ────────────────────────────────────────────────────────────
-TOKEN_SRC="${ATOMCODE_HOME}/daemon-${INTERNAL_PORT}.json"
 for i in $(seq 1 30); do
-  [ -f "$TOKEN_SRC" ] && break
+  [ -s "$TOKEN_SRC" ] && break
   sleep 1
 done
-if [ ! -f "$TOKEN_SRC" ]; then
+if [ ! -s "$TOKEN_SRC" ]; then
   log "✗ 没等到 token 文件 ${TOKEN_SRC}"
   cleanup
   exit 1
 fi
 mkdir -p "$TOKEN_DIR"
-# 只抄 token 字段；顺带写一份带 URL 的 json，省得调用方再拼地址
+chmod 0755 "$TOKEN_DIR" 2>/dev/null || true
+# 只抄 token 字段；顺带写一份带 URL 的 json，省得调用方再拼地址。
+# 采用临时文件原子替换 + 0644 权限（hunter_daemon_token 为内部专用卷，0644 确保 web(uid=1001)/api 无论有无 group_add 均可读）
 python3 - "$TOKEN_SRC" "$TOKEN_DIR" "$PORT" <<'PY'
 import json, os, pathlib, sys
 src, out_dir, port = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
 tok = json.loads(pathlib.Path(src).read_text(encoding="utf-8"))["token"]
 host = os.environ.get("HCA_DAEMON_SERVICE_NAME", "daemon")
-(out_dir / "daemon-token").write_text(tok, encoding="utf-8")
-(out_dir / "daemon.json").write_text(json.dumps({
+tok_tmp = out_dir / "daemon-token.tmp"
+json_tmp = out_dir / "daemon.json.tmp"
+tok_tmp.write_text(tok, encoding="utf-8")
+json_tmp.write_text(json.dumps({
     "base_url": f"http://{host}:{port}",
     "token": tok,
 }, ensure_ascii=False) + "\n", encoding="utf-8")
-for name in ("daemon-token", "daemon.json"):
-    os.chmod(out_dir / name, 0o640)
-print(f"[entrypoint] token 已发布到 {out_dir}/daemon-token（0640，{len(tok)} 字符，不打印内容）")
+for tmp_path, final_name in ((tok_tmp, "daemon-token"), (json_tmp, "daemon.json")):
+    os.chmod(tmp_path, 0o644)
+    os.replace(tmp_path, out_dir / final_name)
+print(f"[entrypoint] token 已发布到 {out_dir}/daemon-token（0644，{len(tok)} 字符，不打印内容）")
 PY
 
 AUTH="Authorization: Bearer $(cat "${TOKEN_DIR}/daemon-token")"
 
-# ── 5. 切目录 + 过信任门 + 重载 MCP ──────────────────────────────────────────
+# ── 5. 切目录 + 过信任门 + 立即暴露容器网络端口 ──────────────────────────────
 CD_BODY=$(python3 -c 'import json,sys; print(json.dumps({"path": sys.argv[1], "set_default": True}))' "$WORKSPACE")
 log "POST /cd → $(curl -fsS -m 10 -X POST -H "$AUTH" -H 'Content-Type: application/json' -d "$CD_BODY" "${BASE}/cd")"
 log "POST /live/mcp/trust → $(curl -fsS -m 10 -X POST -H "$AUTH" "${BASE}/live/mcp/trust")"
-# MCP 是异步补挂的（M0 §5.3 冷启动实测 3.40 秒），这里等它们收敛再放行健康检查，
-# 免得 web 一上来就看到一堆 connecting。
+
+# 在等待 18 个 MCP 子进程冷启动之前先把 socat 端口转发拉起：
+# /sessions、/project、/config、/models 等会话管理接口完全不依赖 MCP 子进程，
+# 提前暴露端口可防止 web 容器首屏建会话在 MCP 冷启动窗口（15~90 秒）内撞上 ECONNREFUSED 报 HTTP 502。
+log "socat 0.0.0.0:${PORT} → 127.0.0.1:${INTERNAL_PORT}"
+socat "TCP-LISTEN:${PORT},fork,reuseaddr" "TCP:127.0.0.1:${INTERNAL_PORT}" &
+SOCAT_PID=$!
+
+# 兼容存量 HunterLauncher 0.1.22 将宿主 3921 映射到容器 3901 端口的转发
+LEGACY_PORT="${HCA_LEGACY_OPENCODE_PORT:-3901}"
+if [ -n "$LEGACY_PORT" ] && [ "$LEGACY_PORT" != "$PORT" ] && [ "$LEGACY_PORT" != "$INTERNAL_PORT" ]; then
+  log "socat 0.0.0.0:${LEGACY_PORT} → 127.0.0.1:${INTERNAL_PORT} (兼容 0.1.22 端口映射)"
+  socat "TCP-LISTEN:${LEGACY_PORT},fork,reuseaddr" "TCP:127.0.0.1:${INTERNAL_PORT}" &
+  SOCAT_LEGACY_PID=$!
+fi
+
+# ── 6. 等待并校验 MCP 子进程收敛 ─────────────────────────────────────────────
 #
-# **为什么要重试**：9 个 stdio server 同时冷启动，其中 akshare 要 import
+# **为什么要重试**：9+ 个 stdio server 同时冷启动，其中 akshare 要 import
 # pandas/akshare 一大家子。M1 在测试机（2 核）上实测，恰好撞上一次 docker build
 # 收尾（load average 11.4）时，5 个 server 报
 # `MCP request initialize timed out after 60000ms` —— 是机器抢不过来，不是配置错
-# （同一份配置在空闲时 9/9 全连上）。这种情况重挂一次就好了，
-# 不重试的话一次冷启动的运气不好会让整个发行版看起来"少了 5 个数据源"。
+# （同一份配置在空闲时全连上）。这种情况重挂一次就好了，
+# 不重试的话一次冷启动的运气不好会让整个发行版看起来"少了几个数据源"。
 #
 # 等不齐**不算失败**：少一个 MCP 不该让 daemon 起不来，如实打日志就行。
 mcp_status() { curl -fsS -m 5 -H "$AUTH" "${BASE}/mcp/status" || echo '{}'; }
@@ -217,19 +240,6 @@ else
     fi
     break
   done
-fi
-
-# ── 6. 暴露到容器网络 ────────────────────────────────────────────────────────
-log "socat 0.0.0.0:${PORT} → 127.0.0.1:${INTERNAL_PORT}"
-socat "TCP-LISTEN:${PORT},fork,reuseaddr" "TCP:127.0.0.1:${INTERNAL_PORT}" &
-SOCAT_PID=$!
-
-# 兼容存量 HunterLauncher 0.1.22 将宿主 3921 映射到容器 3901 端口的转发
-LEGACY_PORT="${HCA_LEGACY_OPENCODE_PORT:-3901}"
-if [ -n "$LEGACY_PORT" ] && [ "$LEGACY_PORT" != "$PORT" ] && [ "$LEGACY_PORT" != "$INTERNAL_PORT" ]; then
-  log "socat 0.0.0.0:${LEGACY_PORT} → 127.0.0.1:${INTERNAL_PORT} (兼容 0.1.22 端口映射)"
-  socat "TCP-LISTEN:${LEGACY_PORT},fork,reuseaddr" "TCP:127.0.0.1:${INTERNAL_PORT}" &
-  SOCAT_LEGACY_PID=$!
 fi
 
 log "就绪。健康检查 http://127.0.0.1:${PORT}/health"

@@ -71,9 +71,12 @@ function viewOf(id: string, raw: any): SessionView {
  * （`message_count>0`），而前端「新建对话」之后立刻要在左栏看到它。
  * 顺带也不把 daemon 的全量列表发给浏览器，少一个跨用户泄露面。
  */
-async function listSessions(ids: string[]): Promise<SessionView[]> {
+async function listSessions(ids: string[]): Promise<{ ok: boolean; status: number; views: SessionView[] }> {
   const hash = await projectHash()
   const bulk = await daemonFetch<any[]>('GET', '/sessions', undefined, 20_000)
+  if (!bulk.ok) {
+    return { ok: false, status: bulk.status || 502, views: [] }
+  }
   const known = new Map<string, any>()
   for (const s of bulk.data || []) {
     if (s?.id) known.set(String(s.id), s)
@@ -89,9 +92,10 @@ async function listSessions(ids: string[]): Promise<SessionView[]> {
   for (const d of detailed) {
     if (d) known.set(d[0], d[1])
   }
-  return ids
+  const views = ids
     .map((id) => (known.has(id) ? viewOf(id, known.get(id)) : null))
     .filter((s): s is SessionView => s !== null)
+  return { ok: true, status: 200, views }
 }
 
 // ── 配置 / provider / agent ────────────────────────────────
@@ -198,7 +202,11 @@ export async function handleAtomcode(
     const r = await deps.hermes('GET', '/api/chat/sessions', token)
     if (r.status === 401) return json({ error: 'INVALID_TOKEN', needLogin: true }, 401)
     if (!r.ok) return json({ error: 'ownership_unavailable', message: '会话服务暂不可用' }, 503)
-    return json(await listSessions(r.data?.session_ids ?? []))
+    const listed = await listSessions(r.data?.session_ids ?? [])
+    if (!listed.ok) {
+      return json({ error: 'upstream_unreachable', message: `读会话列表失败：HTTP ${listed.status}` }, 502)
+    }
+    return json(listed.views)
   }
 
   if (isCollection && req.method === 'POST') {
@@ -218,6 +226,9 @@ export async function handleAtomcode(
     await daemonFetch('PATCH', `/projects/${hash}/sessions/${encodeURIComponent(newId)}/rename`, { name: title }, 15_000)
 
     const claim = await deps.hermes('POST', '/api/chat/sessions', token, { session_id: newId, title })
+    if (claim.status === 401) {
+      return json({ error: 'INVALID_TOKEN', needLogin: true }, 401)
+    }
     if (!claim.ok) {
       // 登记失败 = 孤儿会话（谁也看不到），必须让用户知道（与 opencode 分支同一判断）
       console.error('[atomcode] 会话归属登记失败：', newId, claim.status)

@@ -273,7 +273,7 @@ export default function ChatWorkspace({
     if (creatingRef.current) return
     creatingRef.current = true
     let cancelled = false
-    const RETRY_MS = [600, 1200, 2000, 3000, 5000]
+    const RETRY_MS = [600, 1200, 2000, 3000, 4000, 5000, 5000, 5000]
 
     ;(async () => {
       // 单用户模式下 AuthGuard 是异步换 token 的,首屏可能早于它完成。
