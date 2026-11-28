@@ -63,8 +63,31 @@ MAX_TPL_LEN = 500        # 模板长度上限
 # skill 原样丢进目录就能用;用户自建与下载来的走同一条路,不用维护两套逻辑。
 #
 # 加载器见 app/services/skill_files.py · 生成脚本见 scripts/migrate_skills_to_files.py
+SKILL_PRESET_META: dict[str, dict] = {
+    "hunter_start_sector_stock_valuation": {
+        "key": "hunter_start_sector_stock_valuation",
+        "icon": "🚀",
+        "name": "猎启 · 板块个股真假便宜排雷",
+        "brand": "猎启 · Hunter Start",
+        "source_url": "https://hunter.agentpit.io",
+        "prompt_tpl": "用猎启「一分钟看懂投资本质」五维排雷法，对比分析 {板块或股票} 到底谁是真便宜龙头、谁是高PE假便宜或夕阳低估值陷阱",
+        "hint": "破除单股标价迷信 · PE静态回本年限 · 同板块对比 · 净利增速PEG · 夕阳低估值陷阱排雷",
+        "long_desc": "猎启（Hunter Start · 一分钟看懂投资本质）核心实战排雷分析法：破除“8元股比120元更便宜”的单股标价幻觉，飞入企业经营实质算清每股年赚利润(EPS)与市盈率静态回本年数(PE)；通过①PE回本年数、②同板块横向对比（严禁跨行业乱比）、③利润增速匹配度(PEG)与分母腰斩排查、④近5年历史估值水位、⑤股权印钞机成色（ROE>15%+净现比>100%+连续分红）五维雷达，一眼分出真便宜龙头与假便宜/夕阳低PE价值陷阱。",
+        "category": "综合分析",
+    },
+}
+
+
 def _builtins() -> list[dict]:
-    return skill_files.load_all()
+    items = skill_files.load_all()
+    for it in items:
+        preset = SKILL_PRESET_META.get(it["key"])
+        if preset:
+            for k, v in preset.items():
+                if v and not it.get(k):
+                    it[k] = v
+            it["name"] = preset.get("name", it.get("name"))
+    return items
 
 
 # 分类展示顺序 · 与 skill_files 保持同一份(那边是加载器的默认值,这里是接口出参)
@@ -96,13 +119,17 @@ def _rows(user_id: str) -> list[dict]:
 
 
 @router.get("/chat/skills")
+@router.get("/v1/skills")
 async def list_skills(request: Request):
     """合成后的能力列表(内置 + 用户覆盖 + 自建),按 sort_order 排。"""
-    uid = _uid(request)
-    try:
-        rows = _rows(uid)
-    except Exception as e:
-        log.warning("[chat] 读能力列表失败: %s", e)
+    uid = getattr(request.state, "user_id", None)
+    if uid:
+        try:
+            rows = _rows(str(uid))
+        except Exception as e:
+            log.warning("[chat] 读能力列表失败: %s", e)
+            rows = []
+    else:
         rows = []
 
     override = {r["builtin_key"]: r for r in rows if r["builtin_key"]}
@@ -112,6 +139,7 @@ async def list_skills(request: Request):
     for i, b in enumerate(_builtins()):
         ov = override.get(b["key"])
         items.append({
+            "id": ov["id"] if ov else b["key"],
             "key": b["key"],
             # 别写死 True —— 用户放进 user-skills/ 的 SKILL 也走这个循环,
             # 加载器已经按来源目录标好了(内置目录=True · 用户目录=False)。
@@ -120,12 +148,13 @@ async def list_skills(request: Request):
             "name": (ov or {}).get("name") or b["name"],
             "prompt_tpl": (ov or {}).get("prompt_tpl") or b["prompt_tpl"],
             "hint": b["hint"],
+            "long_desc": b.get("long_desc", "") or b.get("playbook", ""),
+            "content": b.get("playbook", ""),
             "brand": b.get("brand", ""),
             "source_url": b.get("source_url", ""),
             "category": b.get("category", "其他"),
             "enabled": ov["enabled"] if ov else True,
             "sort_order": ov["sort_order"] if ov else i,
-            "id": ov["id"] if ov else None,
         })
     for r in custom:
         items.append({
@@ -139,6 +168,7 @@ async def list_skills(request: Request):
     items.sort(key=lambda x: (x["sort_order"], x["name"]))
     return {
         "items": items,
+        "skills": items,
         "custom_count": len(custom),
         "max_custom": MAX_CUSTOM,
         "category_order": CATEGORY_ORDER,
@@ -146,15 +176,17 @@ async def list_skills(request: Request):
 
 
 @router.get("/chat/skills/detail/{key}")
+@router.get("/v1/skills/{key}")
 async def get_skill_detail(key: str):
     """内置能力详情（公开无需登录 · 供 /skills/[key] 页 SSR/CSR 读）。
 
     自定义能力属于用户私有 · 不在这里公开 · 前端不做详情页入口。
     """
-    b = _BUILTIN_BY_KEY.get(key)
+    b = _BUILTIN_BY_KEY.get(key) or {x["key"]: x for x in _builtins()}.get(key)
     if not b:
         raise HTTPException(404, "能力不存在或非公开")
     return {
+        "id": b["key"],
         "key": b["key"],
         "icon": b["icon"],
         "name": b["name"],
@@ -164,7 +196,8 @@ async def get_skill_detail(key: str):
         "prompt_tpl": b["prompt_tpl"],
         "hint": b["hint"],
         "long_desc": b.get("long_desc", ""),
-        "tools": b.get("tools", []),
+        "content": b.get("playbook", ""),
+        "tools": b.get("tools", b.get("needs_tools", [])),
     }
 
 

@@ -50,6 +50,7 @@ _PUBLIC_PREFIXES = (
     "/api/public/chat_debate/stream/",
     "/api/public/chat_kpred/stream/",
     "/api/chat/skills/detail/",
+    "/api/v1/skills",
     # 推荐安装的 SKILL 清单(`_24` §5)· 一张静态的 GitHub 仓库清单,
     # 不含任何凭证。免登录是有意的:用户在决定要不要用这个开源版时,
     # 「它能装哪些现成能力」和「它能接我的 Tushare 吗」是同一类先决问题。
