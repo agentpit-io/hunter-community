@@ -64,6 +64,17 @@ MAX_TPL_LEN = 500        # 模板长度上限
 #
 # 加载器见 app/services/skill_files.py · 生成脚本见 scripts/migrate_skills_to_files.py
 SKILL_PRESET_META: dict[str, dict] = {
+    "hunter_start_company_equity_essence": {
+        "key": "hunter_start_company_equity_essence",
+        "icon": "🏭",
+        "name": "猎启 · 买股票买赚钱机器体检",
+        "brand": "猎启 · Hunter Start",
+        "source_url": "https://hunter.agentpit.io",
+        "prompt_tpl": "用猎启《股票是什么》「买股票就是买公司赚钱机器」四大雷达与三铁律，帮我全面体检 {股票或板块} 是实打实给股东赚钱分红的真印钞机，还是靠蹭热点讲PPT的亏损空壳",
+        "hint": "1%股东资产穿透 · 赚钱机器四环账本 · 现金分红+扩产双引擎 · ROE>15%三铁律 · 改名蹭热点空壳排雷",
+        "long_desc": "猎启（Hunter Start · 一分钟看懂投资本质）《股票是什么》核心基本面分析法：破除“盯红绿K线炒代码筹码”的散户死穴，用“100万旗舰店拆1万股”还原股东合伙人身份；飞入企业门店、车间、研发与财务金库，穿透检验①盈利创造力（主营与扣非净利润双增+净现比>100%）、②股东回报率（ROE>15%+连续现金分红收租或高ROE扩产增厚每股净资产）、③业务扎实度（真产品真订单）、④炒作泡沫度（扒皮改名蹭热点、产线停摆巨亏的PPT概念空壳）四大雷达表盘与下单前3秒三大铁律。",
+        "category": "综合分析",
+    },
     "hunter_start_sector_stock_valuation": {
         "key": "hunter_start_sector_stock_valuation",
         "icon": "🚀",
