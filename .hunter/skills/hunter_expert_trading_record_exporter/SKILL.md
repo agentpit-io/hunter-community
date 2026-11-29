@@ -20,8 +20,9 @@ hunter:
   prompt_tpl: "请调用实战专家交易观点全记录导出工具，将{专家/群友名称}在{年份月份，如2026年11月}的群聊发言与原图，对照同期大盘真实日K线与关键变盘日241个1分钟分时真值，按九大标准章节生成中国红暖调专业研报级 HTML 与 A4 PDF 文件。"
   needs_tools:
     - broker_market_get_kline
-    - broker_market_get_intraday_241
-    - broker_expert_record_export_pdf_html
+    - broker_market_get_quote
+    - broker_market_get_market_overview
+    - akshare_akshare_call
   needs_data:
     - chat_messages_archive
     - index_daily_and_1m_timeshare

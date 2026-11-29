@@ -720,10 +720,9 @@ class PublicFallbackAdapter(
             rows = [r for r in rows if r["date"] <= end[:10]]
         last_date = rows[-1]["date"] if rows else "2026-11-13"
         # 动态对齐 as_of：若包含当天且未到 15:00，则 as_of 不超过当前时间
-        tz8 = timezone(timedelta(hours=8))
-        now_dt = datetime.now(tz8)
+        now_dt = datetime.now(CN_TZ)
         last_d = date.fromisoformat(last_date[:10])
-        close_dt = datetime(last_d.year, last_d.month, last_d.day, 15, 0, 0, tzinfo=tz8)
+        close_dt = datetime(last_d.year, last_d.month, last_d.day, 15, 0, 0, tzinfo=CN_TZ)
         as_of_val = now_dt.isoformat(timespec="seconds") if close_dt > now_dt else close_dt.isoformat(timespec="seconds")
 
         return BrokerDataEnvelope.build(
@@ -1799,9 +1798,8 @@ class PublicFallbackAdapter(
             "nav_series": nav_series,
         }
         # 防止在盘前或盘中（当天 15:00 之前）请求当天时，as_of 强填 15:00:00 触发 envelope 时间戳晚于 retrieved_at 的断言
-        tz8 = timezone(timedelta(hours=8))
-        now_dt = datetime.now(tz8)
-        close_dt = datetime(end_dt.year, end_dt.month, end_dt.day, 15, 0, 0, tzinfo=tz8)
+        now_dt = datetime.now(CN_TZ)
+        close_dt = datetime(end_dt.year, end_dt.month, end_dt.day, 15, 0, 0, tzinfo=CN_TZ)
         as_of_val = now_dt.isoformat(timespec="seconds") if close_dt > now_dt else close_dt.isoformat(timespec="seconds")
 
         return BrokerDataEnvelope.build(

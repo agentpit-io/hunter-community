@@ -3,6 +3,20 @@
 All notable changes to HunterCode · Community Edition follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.4] - 2026-11-29
+
+> **正式版 · 新增猎启（Hunter Start）投研系列、大盘多周期 MACD 顶底背离共振哨兵、实战专家交易观点全记录 PDF/HTML 导出等 4 项内置 Skill 与 AtomCode Daemon 冷启动自愈加固。**
+>
+> **核心升级与修复亮点（`v3.5.3` → `v3.5.4`）**：
+> 1. **新增 4 项内置核心投研与复盘 Skill（内置金融 SKILL 扩充至 26 个）**：
+>    - `hunter_start_sector_stock_value_trap_analysis`：猎启（Hunter Start）板块与个股真假便宜五维排雷分析 Skill，系统排查周期顶点假低估、现金流黑洞与护城河坍塌；
+>    - `hunter_start_company_equity_essence`：猎启《股票是什么》“买股票=买赚钱机器”五维股权本质体检内置 Skill；
+>    - `hunter_index_macd_divergence_alert`：猎鹿人大盘指数（上证指数、创业板指、科创50、深证成指、沪深300、中证500）多周期（5m/15m/30m/60m/日线/周线）与分时 MACD 顶底背离自动预警哨兵 Skill、确定性计算引擎及工作台预警面板；
+>    - `hunter_expert_trading_record_exporter`：实战专家交易观点与大盘复盘全记录出版级 A4 PDF 与独立自包含 HTML 导出 Skill 及确定性计算引擎（含 241 点双指数分时 SVG 打点对比图与算写分离真值校验）。
+> 2. **AtomCode Daemon 冷启动自愈与时区单一来源合规加固**：
+>    - 提前暴露 daemon 端口并增加 token 失步与冷启动自愈重试机制，修复首次会话 `POST /session` 502（`HL-BTUFCR`）；
+>    - 统一 `public_adapter.py` 与 `index_macd_divergence.py` 走 `market_time.market_tz("CN_A")` 单一市场时区来源，并在 `BrokerDataEnvelope` 中精准区分当日盘中 15:00 收盘时点自动截断与未来伪造时间戳 `TC-MCP-01` 拦截。
+
 ## [3.5.3] - 2026-11-16
 
 > **正式版 · 五大投研工作台真数据驱动、全交互控件补齐、纯 SVG 专业金融图表与盘前/盘中动态交易日时间信封加固。**

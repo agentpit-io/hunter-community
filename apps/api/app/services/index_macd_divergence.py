@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import json
 import re
 import threading
@@ -32,7 +32,9 @@ from app.services.finance_data_client import (
     resolve_core_index,
 )
 
-_CN_TZ = timezone(timedelta(hours=8))
+from app.services.market_time import market_tz
+
+_CN_TZ = market_tz("CN_A")
 
 DEFAULT_THREE_INDICES: tuple[str, ...] = ("000001.SH", "399006.SZ", "000688.SH")
 ALL_SIX_INDICES: tuple[str, ...] = (

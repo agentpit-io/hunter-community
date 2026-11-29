@@ -20,9 +20,10 @@ hunter:
   brand: "实战专家 × HunterCode 智能体投研共创实验室"
   prompt_tpl: "请调用大盘多周期 MACD 背离工具，扫描当前{大盘指数名称，默认六大核心指数：上证指数、创业板指、科创50、深证成指、沪深300、中证500}在 15分钟、30分钟、60分钟、日线及周线级别的 MACD 顶底背离状态，按五步法拆解当前齿轮咬合级别、黄金分割空间支撑与时间窗口共振情况，并给出信号失效防守边界。"
   needs_tools:
-    - broker_market_get_indices
+    - broker_market_get_market_overview
     - broker_market_get_kline
-    - broker_index_macd_divergence_scan
+    - broker_market_get_technical_indicators
+    - akshare_akshare_call
   needs_data:
     - index_multi_period_kline
 ---
