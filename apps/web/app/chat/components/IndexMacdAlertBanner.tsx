@@ -1,6 +1,6 @@
 'use client'
-import { useEffect, useState, useCallback } from 'react'
-import { Activity, ChevronDown, ChevronUp, Sparkles, RefreshCw, ShieldAlert, TrendingUp } from 'lucide-react'
+import { useEffect, useState, useCallback, useRef } from 'react'
+import { Activity, ChevronDown, ChevronUp, Sparkles, RefreshCw, ShieldAlert, TrendingUp, X } from 'lucide-react'
 import { HUNTER } from '../../lib/hunter-theme'
 
 interface PeriodCapsuleInfo {
@@ -96,7 +96,13 @@ interface AlertsApiResponse {
 interface Props {
   /** 点击「立即用猎鹿人深度拆解」时激活 hunter_index_macd_divergence_alert 技能并填入或直接触发深度拆解 */
   onTriggerDeepDive: (prompt: string, skillKey: string, autoSend?: boolean) => void
+  /** 当前会话是否已有消息 · 有消息时自动收起为紧凑单行条 */
+  hasMessages?: boolean
+  /** 当前是否正在流式生成中 · 生成中自动收起为紧凑单行条 */
+  isBusy?: boolean
 }
+
+const DISMISS_STORAGE_KEY = 'hunter_macd_banner_dismissed'
 
 function formatNum(v: number | null | undefined, digits = 2): string {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '—'
@@ -122,11 +128,39 @@ function statusShortBadge(status: string): { text: string; bg: string; fg: strin
   }
 }
 
-export default function IndexMacdAlertBanner({ onTriggerDeepDive }: Props) {
+export default function IndexMacdAlertBanner({ onTriggerDeepDive, hasMessages = false, isBusy = false }: Props) {
   const [data, setData] = useState<AlertsApiResponse | null>(null)
   const [loading, setLoading] = useState(false)
-  const [expanded, setExpanded] = useState(true)
+  const [collapsed, setCollapsed] = useState<boolean>(() => Boolean(hasMessages || isBusy))
+  const [dismissed, setDismissed] = useState<boolean>(false)
   const [selectedCode, setSelectedCode] = useState<string>('000001.SH')
+
+  const prevHasMessagesRef = useRef<boolean>(hasMessages)
+  const prevIsBusyRef = useRef<boolean>(isBusy)
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && sessionStorage.getItem(DISMISS_STORAGE_KEY) === '1') {
+        setDismissed(true)
+      }
+    } catch {
+      /* ignore sessionStorage error */
+    }
+  }, [])
+
+  // 当会话从无消息变为有消息（如切换进有历史记录的会话、或发出第一条消息），或从空闲变为生成中，自动收起为单行紧凑条
+  useEffect(() => {
+    const becameHasMessages = !prevHasMessagesRef.current && hasMessages
+    const becameBusy = !prevIsBusyRef.current && isBusy
+    if (becameHasMessages || becameBusy) {
+      setCollapsed(true)
+    } else if (!hasMessages && !isBusy && prevHasMessagesRef.current) {
+      // 切换到全新空会话时默认恢复展开
+      setCollapsed(false)
+    }
+    prevHasMessagesRef.current = hasMessages
+    prevIsBusyRef.current = isBusy
+  }, [hasMessages, isBusy])
 
   const fetchAlerts = useCallback(async () => {
     setLoading(true)
@@ -187,64 +221,209 @@ export default function IndexMacdAlertBanner({ onTriggerDeepDive }: Props) {
       : 'linear-gradient(90deg, rgba(181,107,45,0.08) 0%, rgba(255,255,255,0.98) 100%)'
 
   const handleDeepDiveClick = (promptText: string) => {
+    // 点击「深度拆解」后立即自动收起为单行紧凑胶囊条，把屏幕让给下方的投研分析输出
+    setCollapsed(true)
     onTriggerDeepDive(promptText, 'hunter_index_macd_divergence_alert', true)
   }
+
+  const handleDismiss = () => {
+    setDismissed(true)
+    try {
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(DISMISS_STORAGE_KEY, '1')
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const handleRestore = () => {
+    setDismissed(false)
+    setCollapsed(false)
+    try {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(DISMISS_STORAGE_KEY)
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // 已彻底关闭态：仅在滚动流顶部右侧留一个极小巧不占地的迷你胶囊入口
+  if (dismissed) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'flex-end',
+          padding: '6px 16px 0',
+        }}
+      >
+        <button
+          type="button"
+          data-testid="macd-banner-restore-btn"
+          onClick={handleRestore}
+          title="点击展开大盘多周期 MACD 背离哨兵"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            height: 24,
+            padding: '0 10px',
+            borderRadius: 999,
+            border: `1px solid ${borderColor}`,
+            background: '#faf8f5',
+            color: HUNTER.INK_S,
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+          }}
+        >
+          <span
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              background: hasTriggered ? (isBull ? '#059669' : '#d97706') : HUNTER.COPPER3,
+              display: 'inline-block',
+            }}
+          />
+          📈 背离哨兵
+          {hasTriggered ? ` (${data.triggered_count})` : ''}
+        </button>
+      </div>
+    )
+  }
+
+  const expanded = !collapsed
 
   return (
     <div
       data-testid="index-macd-alert-banner"
+      data-collapsed={collapsed ? 'true' : 'false'}
       style={{
-        margin: '8px 16px 4px',
-        borderRadius: 12,
+        margin: collapsed ? '6px 16px 2px' : '8px 16px 4px',
+        borderRadius: collapsed ? 9 : 12,
         border: `1px solid ${borderColor}`,
         background: '#ffffff',
-        boxShadow: '0 4px 16px rgba(40,35,27,0.05)',
+        boxShadow: collapsed ? '0 1px 4px rgba(40,35,27,0.04)' : '0 4px 16px rgba(40,35,27,0.05)',
         overflow: 'hidden',
         flexShrink: 0,
-        zIndex: 20,
       }}
     >
-      {/* 顶栏：哨兵标题 + 三大核心指数实时胶囊摘要 + 一键拆解按钮 + 展开/收起 */}
+      {/* 顶栏：哨兵标题 + 三大核心指数实时胶囊摘要 + 一键拆解按钮 + 展开/收起 + 关闭 */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '8px 14px',
+          padding: collapsed ? '5px 12px' : '8px 14px',
+          minHeight: collapsed ? 36 : undefined,
           background: headerBg,
           borderBottom: expanded ? `1px solid ${HUNTER.LINE}` : 'none',
-          gap: 10,
-          flexWrap: 'wrap',
+          gap: 8,
+          flexWrap: collapsed ? 'nowrap' : 'wrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            minWidth: 0,
+            flex: 1,
+            overflow: 'hidden',
+            flexWrap: collapsed ? 'nowrap' : 'wrap',
+          }}
+        >
           <span
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 5,
-              padding: '3px 8px',
+              gap: 4,
+              padding: collapsed ? '2px 7px' : '3px 8px',
               borderRadius: 6,
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: 700,
               background: hasTriggered ? (isBull ? '#059669' : '#d97706') : HUNTER.COPPER3,
               color: '#ffffff',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
             }}
           >
-            {hasTriggered ? <ShieldAlert size={13} /> : <Activity size={13} />}
+            {hasTriggered ? <ShieldAlert size={12} /> : <Activity size={12} />}
             大盘多周期 MACD 背离哨兵
           </span>
 
-          <span style={{ fontSize: 12, fontWeight: 600, color: HUNTER.INK }}>
-            {data.market_banner.resonance_summary}
-          </span>
+          {/* 收起态下内联展示 3 个核心指数的极简涨跌胶囊 */}
+          {collapsed ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                overflow: 'hidden',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {data.core_capsules.map((cap) => {
+                const pct = cap.change_pct
+                const isUp = pct !== null && pct >= 0
+                const priceColor = pct === null ? HUNTER.INK : isUp ? '#d92d20' : '#067647'
+                return (
+                  <span
+                    key={cap.code}
+                    onClick={() => {
+                      setSelectedCode(cap.code)
+                      setCollapsed(false)
+                    }}
+                    title="点击展开查看多周期背离详情"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(255,255,255,0.85)',
+                      border: `1px solid ${HUNTER.LINE}`,
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <strong style={{ color: HUNTER.INK }}>{cap.name}</strong>
+                    <span style={{ color: priceColor, fontWeight: 650 }}>
+                      {pct !== null ? `${pct >= 0 ? '+' : ''}${formatNum(pct)}%` : '—'}
+                    </span>
+                  </span>
+                )
+              })}
+              <span
+                style={{
+                  fontSize: 11,
+                  color: HUNTER.INK_S,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {data.market_banner.resonance_summary}
+              </span>
+            </div>
+          ) : (
+            <>
+              <span style={{ fontSize: 12, fontWeight: 600, color: HUNTER.INK }}>
+                {data.market_banner.resonance_summary}
+              </span>
 
-          <span style={{ fontSize: 11, color: HUNTER.INK_F }}>
-            ({data.scan_time} 实测真值)
-          </span>
+              <span style={{ fontSize: 11, color: HUNTER.INK_F }}>
+                ({data.scan_time} 实测真值)
+              </span>
+            </>
+          )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <button
             type="button"
             data-testid="index-macd-deep-dive-btn"
@@ -256,49 +435,53 @@ export default function IndexMacdAlertBanner({ onTriggerDeepDive }: Props) {
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 5,
-              padding: '5px 11px',
-              borderRadius: 8,
+              gap: 4,
+              padding: collapsed ? '3px 9px' : '5px 11px',
+              borderRadius: 7,
               border: 'none',
               background: isBull ? '#059669' : isBear ? '#d97706' : HUNTER.COPPER3,
               color: '#ffffff',
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: 650,
               cursor: 'pointer',
-              boxShadow: '0 2px 6px rgba(0,0,0,0.10)',
+              boxShadow: '0 2px 6px rgba(0,0,0,0.08)',
+              whiteSpace: 'nowrap',
             }}
           >
-            <Sparkles size={13} />
-            立即用猎鹿人深度拆解
+            <Sparkles size={12} />
+            {collapsed ? '深度拆解' : '立即用猎鹿人深度拆解'}
           </button>
+
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => void fetchAlerts()}
+              title="刷新大盘多周期MACD真值"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 24,
+                height: 24,
+                borderRadius: 6,
+                border: `1px solid ${HUNTER.LINE}`,
+                background: '#fff',
+                color: HUNTER.INK_S,
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => void fetchAlerts()}
-            title="刷新大盘多周期MACD真值"
+            data-testid="macd-banner-toggle-btn"
+            onClick={() => setCollapsed((v) => !v)}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              width: 26,
-              height: 26,
-              borderRadius: 6,
-              border: `1px solid ${HUNTER.LINE}`,
-              background: '#fff',
-              color: HUNTER.INK_S,
-              cursor: 'pointer',
-            }}
-          >
-            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
+              gap: 2,
               padding: '3px 8px',
               borderRadius: 6,
               border: `1px solid ${HUNTER.LINE}`,
@@ -306,6 +489,7 @@ export default function IndexMacdAlertBanner({ onTriggerDeepDive }: Props) {
               color: HUNTER.INK_S,
               fontSize: 11,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
             {expanded ? (
@@ -314,9 +498,32 @@ export default function IndexMacdAlertBanner({ onTriggerDeepDive }: Props) {
               </>
             ) : (
               <>
-                展开哨兵 <ChevronDown size={12} />
+                展开 <ChevronDown size={12} />
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="macd-banner-close-btn"
+            onClick={handleDismiss}
+            title="彻底关闭背离哨兵（可在右上角随时重新唤出）"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+              padding: '3px 8px',
+              borderRadius: 6,
+              border: `1px solid ${HUNTER.LINE}`,
+              background: '#fff',
+              color: HUNTER.INK_S,
+              fontSize: 11,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <X size={12} />
+            关闭
           </button>
         </div>
       </div>
@@ -464,6 +671,7 @@ export default function IndexMacdAlertBanner({ onTriggerDeepDive }: Props) {
 
               <button
                 type="button"
+                data-testid="index-macd-card-deep-dive-btn"
                 onClick={() => handleDeepDiveClick(activeAlert.action_prompt)}
                 style={{
                   padding: '4px 10px',

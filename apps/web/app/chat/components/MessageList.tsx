@@ -42,6 +42,8 @@ interface Props {
   onReopenHtmlArtifact?: (msgId: string) => void
   /** 点击回复中的 [来源：xxx.pdf 第18页] 角标或用户气泡上的文档卡片打开原文预览 */
   onPreviewDocSource?: (fileIdOrName: string, pageNo: number) => void
+  /** 随消息流自然滚动的顶部横幅（如大盘多周期 MACD 背离哨兵），绝不固定遮挡视口 */
+  topBanner?: React.ReactNode
 }
 
 function stripInjectedDocBlock(rawText: string): string {
@@ -662,7 +664,7 @@ function groupTurns(
   return out
 }
 
-export default function MessageList({ messages, onOpenArtifact, onPickSuggestion, busy, onOpenReport, extraBottom, onPickSkill, heroInput, htmlArtifacts, onReopenHtmlArtifact, onPreviewDocSource }: Props) {
+export default function MessageList({ messages, onOpenArtifact, onPickSuggestion, busy, onOpenReport, extraBottom, onPickSkill, heroInput, htmlArtifacts, onReopenHtmlArtifact, onPreviewDocSource, topBanner }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   // 用户是否在底部 · 决定是否自动滚
@@ -712,6 +714,8 @@ export default function MessageList({ messages, onOpenArtifact, onPickSuggestion
         position: 'relative',
       }}
     >
+      {topBanner}
+
       {messages.length === 0 && (
         <div style={{ padding: '0 0 24px' }}>
           <HomeHero

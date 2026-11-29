@@ -1128,16 +1128,6 @@ export default function ChatWorkspace({
         />
       )}
 
-      {/* 大盘多周期 MACD 背离哨兵 · 自动预警提示卡与三大核心指数实时状态胶囊 */}
-      <IndexMacdAlertBanner
-        onTriggerDeepDive={(promptText, skillKey, shouldAutoSend) => {
-          onPickSkill?.(promptText, skillKey)
-          if (shouldAutoSend && sessionId && !busy) {
-            void handleSend(promptText)
-          }
-        }}
-      />
-
       {error && (
         <div
           style={{
@@ -1170,6 +1160,18 @@ export default function ChatWorkspace({
         onPreviewDocSource={handlePreviewFilePage}
         busy={busy}
         heroInput={isEmpty ? inputEl : null}
+        topBanner={
+          <IndexMacdAlertBanner
+            hasMessages={messages.length > 0}
+            isBusy={busy}
+            onTriggerDeepDive={(promptText, skillKey, shouldAutoSend) => {
+              onPickSkill?.(promptText, skillKey)
+              if (shouldAutoSend && sessionId && !busy) {
+                void handleSend(promptText)
+              }
+            }}
+          />
+        }
         htmlArtifacts={htmlArtifacts}
         onReopenHtmlArtifact={(msgId) => {
           const art = htmlArtifacts[msgId]
