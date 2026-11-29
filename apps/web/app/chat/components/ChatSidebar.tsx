@@ -7,9 +7,11 @@ import { HUNTER, HUNTER_LOGO } from '../../lib/hunter-theme'
 import type { Session } from '../lib/types'
 import { listSessions, createSession, deleteSession } from '../lib/opencodeClient'
 import CapabilityPanel from './CapabilityPanel'
+import SkillPanel from './SkillPanel'
 import SkillManager from './SkillManager'
 import ProfileEditor from './ProfileEditor'
 import { getProfile } from '../lib/profileClient'
+import { preloadSkills } from '../lib/skillClient'
 import { getUnlockStatus, onUnlockChange, peekUnlockStatus } from '../lib/unlockClient'
 import { isSingleUser } from '../../lib/localSession'
 import UnlockModal from './UnlockModal'
@@ -124,19 +126,28 @@ export default function ChatSidebar({ currentSessionId, onSelectSession, onNewSe
   const [showSkillMgr, setShowSkillMgr] = useState(false)
   // Tab 切换 · 一次只显对话或能力 · localStorage 持久 · 默认对话(最常用)
   // (2026-08-17 方案 A · doc: sidebar-history-space-plan.md)
-  const [activeTab, setActiveTab] = useState<'chat' | 'watchlist'>(() => {
+  const [activeTab, setActiveTab] = useState<'chat' | 'capability' | 'watchlist'>(() => {
     if (typeof window === 'undefined') return 'chat'
-    return (localStorage.getItem('hunter_sidebar_tab') as any) === 'watchlist' ? 'watchlist' : 'chat'
+    const saved = localStorage.getItem('hunter_sidebar_tab')
+    if (saved === 'watchlist') return 'watchlist'
+    if (saved === 'capability') return 'capability'
+    return 'chat'
   })
-  const switchTab = (t: 'chat' | 'watchlist') => {
-    onTabChange?.(t)
+  const switchTab = (t: 'chat' | 'capability' | 'watchlist') => {
+    if (t === 'chat' || t === 'watchlist') {
+      onTabChange?.(t)
+    } else {
+      onTabChange?.('chat')
+    }
     setActiveTab(t)
     try { localStorage.setItem('hunter_sidebar_tab', t) } catch { /* ignore */ }
-
-  // 首次挂载把当前标签同步给父级 —— localStorage 记着上次是"自选股"的话,
-  // 刷新后主区也该直接显自选股,而不是显对话再等用户点一下
-  useEffect(() => { onTabChange?.(activeTab) }, [])   // eslint-disable-line react-hooks/exhaustive-deps
   }
+
+  // 首次挂载把当前标签同步给父级 & 静默预热技能缓存(0ms 切页)
+  useEffect(() => {
+    void preloadSkills()
+    onTabChange?.(activeTab === 'watchlist' ? 'watchlist' : 'chat')
+  }, [])   // eslint-disable-line react-hooks/exhaustive-deps
   const [skillRefresh, setSkillRefresh] = useState(0)
   const [showProfile, setShowProfile] = useState(false)
   const [wizard, setWizard] = useState(false)
@@ -488,10 +499,24 @@ export default function ChatSidebar({ currentSessionId, onSelectSession, onNewSe
         <button onClick={() => switchTab('chat')} style={tabBtn(activeTab === 'chat')} title="历史对话">
           💬 对话
         </button>
+        <button onClick={() => switchTab('capability')} style={tabBtn(activeTab === 'capability')} title="能力(SKILL 常用/分类直达)">
+          ✨ 能力
+        </button>
         <button onClick={() => switchTab('watchlist')} style={tabBtn(activeTab === 'watchlist')} title="自选股 · 预测评估 / 交易成本 / 概率校准">
           ⭐ 自选股
         </button>
       </div>
+
+      {/* 能力区 · Tab 选中"能力"时 0ms 秒开展示完整分类网格 */}
+      {activeTab === 'capability' && onPickSkill && (
+        <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }}>
+          <SkillPanel
+            onPick={onPickSkill}
+            onManage={() => setShowSkillMgr(true)}
+            refreshKey={skillRefresh}
+          />
+        </div>
+      )}
 
       {/* Session 列表 · Tab 选中"对话"时占满剩余空间(~700px = 15-17 条对话) */}
       {activeTab === 'chat' && (

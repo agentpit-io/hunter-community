@@ -1,35 +1,23 @@
 'use client'
 
-// 侧栏「能力」区 · **两行版**(2026-08-30 导航重构)
-//
-// 现在长这样(总高约 110px):
-//   能力                        ⇱ 完整库   ⚙ 管理
-//   ┌ 📊 数据源     7/7   →
-//   │ ▓▓▓▓▓▓▓ 100%   按市场分 · 每类一接口
-//   └ ✨ 能力      14/14  + →
-//     ▓▓▓▓▓▓▓ 100%   6 带方法论 · 8 直接执行
-//
-// 之前还有「最近用」(5 个按钮)和「所有类目」(十几个 chip),已删。
-//
-// **删的理由不是"看着乱",是位置变了。** 这个区域原来是独立标签
-// (点「能力」才显示,独占整个侧栏);现在它**常驻在对话列表下方**,
-// 高度必须收着 —— 那两块加起来能把对话列表挤没。
-//
-// 而它们本来就是完整库的缩略版:点右上角「完整库」进 /library
-// 能看到全部,不需要在侧栏重复一遍。
-//
-// 见 doc/开源hunter-community/04开源比赛/
-//    2026-08-30_导航重构方案-对话与自选股双栏.md
+// 侧栏「能力」区 · 常驻对话列表下方 + 核心常用 2×4 双列胶囊直达 + 数据源/能力进度条
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { Lock, Settings2, Plus } from 'lucide-react'
+import { Settings2, Plus } from 'lucide-react'
 import { HUNTER } from '../../lib/hunter-theme'
 import {
   listSources, listToolbox, listCatalogSkills, listCapabilities,
   type SourceGroup, type ToolGroup, type SkillGroup, type Summary,
-  type CatalogSkillItem, type CapabilityGroup,
+  type CapabilityGroup,
 } from '../lib/catalogClient'
+import {
+  getInitialSkills,
+  getShortSkillName,
+  preloadSkills,
+  type SkillItem,
+} from '../lib/skillClient'
+import { getRecentSkills, trackSkillUsage } from '../lib/skillUsage'
 import { getUnlockStatus, onUnlockChange, peekUnlockStatus } from '../lib/unlockClient'
 import UnlockModal from './UnlockModal'
 import SkillAddPanel from './SkillAddPanel'
@@ -40,28 +28,38 @@ interface Props {
   refreshKey?: number
 }
 
-/** 统一的「能力」—— SKILL 与工具在入口层归一(`_22` §3)。
- *
- *  `kind` 只用来在卡片上标一个小记号(📋 带方法论 / 🔧 直接执行),
- *  **不是分类**。用户不需要理解它,但当他好奇"为什么这个 90 秒那个 2 秒"时,
- *  这个记号给了答案。 */
-interface Capability {
-  key: string
-  name: string
-  icon: string
-  prompt_tpl: string
-  kind: 'skill' | 'tool'
-  status: string
-  hint?: string
-  brand?: string
-  /** 依赖没就绪的项 · 用于置灰与 title 提示 */
-  missing: string[]
-  /** false = 用户自己装的 · 侧栏也要标出来(`_23`)——
-   *  与数据源的「你自己的」一致:用户得能一眼分出哪些是自己加的 */
-  builtin: boolean
+const CORE_QUICK_KEYS = [
+  'hunter_index_macd_divergence_alert',
+  'hunter_start_sector_stock_valuation',
+  'hunter_start_company_equity_essence',
+  'debate',
+  'hunter_expert_trading_record_exporter',
+  'compare',
+  'magic_screener',
+  'stock_deep_analysis',
+]
+
+const ICON_MAP: Record<string, string> = {
+  hunter_index_macd_divergence_alert: '📈',
+  hunter_start_sector_stock_valuation: '🛡️',
+  hunter_start_company_equity_essence: '🖨️',
+  debate: '⚖️',
+  hunter_expert_trading_record_exporter: '📋',
+  compare: '🔍',
+  magic_screener: '🧙‍♂️',
+  stock_deep_analysis: '📊',
+  deep_analysis: '📊',
+  quote: '📊',
+  forecast: '📈',
+  technical_dashboard: '📐',
+  fundamental_scorecard: '🏛️',
+  watchlist_daily_brief: '🛡️',
+  after_close_review: '🌇',
+  portfolio_risk_check: '🛡️',
 }
 
 export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props) {
+  const [quickSkills, setQuickSkills] = useState<SkillItem[]>(() => getInitialSkills())
   const [sources, setSources] = useState<{ groups: SourceGroup[]; summary: Summary } | null>(null)
   const [toolbox, setToolbox] = useState<{ groups: ToolGroup[]; summary: Summary } | null>(null)
   const [skills, setSkills]   = useState<{ groups: SkillGroup[]; summary: Summary } | null>(null)
@@ -70,9 +68,12 @@ export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props)
   const [gate, setGate] = useState<string | null>(null)
   const [installOpen, setInstallOpen] = useState(false)
   const [installed, setInstalled] = useState('')
-  const locked = unlocked === false
+  const [usageTick, setUsageTick] = useState(0)
 
   useEffect(() => {
+    void preloadSkills().then((d) => {
+      if (d?.items?.length) setQuickSkills(d.items)
+    })
     listSources().then(setSources).catch(() => {})
     listToolbox().then(setToolbox).catch(() => {})
     listCatalogSkills().then(setSkills).catch(() => {})
@@ -84,33 +85,59 @@ export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props)
     return onUnlockChange((st) => setUnlocked(st.unlocked))
   }, [])
 
-  // 原来这里监听 hunter-skill-usage / storage 来刷新「最近用」。
-  // 「最近用」已删(2026-08-30 侧栏瘦身),这个监听也就没意义了 ——
-  // 留着会在每次 SKILL 调用时白触发一次 state 更新。
+  useEffect(() => {
+    const handler = () => setUsageTick((n) => n + 1)
+    window.addEventListener('hunter-skill-usage', handler)
+    window.addEventListener('storage', handler)
+    return () => {
+      window.removeEventListener('hunter-skill-usage', handler)
+      window.removeEventListener('storage', handler)
+    }
+  }, [])
 
-  // ── 统一「能力」反查表(`_22` §3)────────────────────────────
-  //
-  // **直接用 /catalog/capabilities**,不在前端把 skills + toolbox 再拼一遍。
-  // 拼一遍的代价是判据要抄两份:哪些工具已被 SKILL 代表、哪些 pickable ——
-  // 抄两份的结果是侧栏和 /library 显示的项不一样,而用户看不出为什么。
-  const capByKey = useMemo(() => {
-    const m = new Map<string, Capability>()
-    caps?.groups.forEach((g) => g.items.forEach((i) => m.set(i.key, {
-      key: i.key, name: i.name, icon: i.icon,
-      prompt_tpl: i.prompt_tpl, kind: i.kind,
-      status: i.status, hint: i.hint, brand: i.brand,
-      missing: i.blocked_by || [], builtin: i.builtin !== false,
-    })))
-    return m
-  }, [caps])
+  const topPills = useMemo(() => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const _ = usageTick
+    const byKey = new Map(quickSkills.map((s) => [s.key, s]))
+    let recent: string[] = []
+    try {
+      recent = getRecentSkills(6)
+    } catch {
+      /* ignore */
+    }
+    const out: SkillItem[] = []
+    const seen = new Set<string>()
+    for (const k of CORE_QUICK_KEYS.slice(0, 5)) {
+      const s = byKey.get(k)
+      if (s && !seen.has(k)) { out.push(s); seen.add(k) }
+    }
+    for (const k of recent) {
+      if (out.length >= 8) break
+      const s = byKey.get(k)
+      if (s && !seen.has(k)) { out.push(s); seen.add(k) }
+    }
+    for (const k of CORE_QUICK_KEYS) {
+      if (out.length >= 8) break
+      const s = byKey.get(k)
+      if (s && !seen.has(k)) { out.push(s); seen.add(k) }
+    }
+    for (const s of quickSkills) {
+      if (out.length >= 8) break
+      if (!seen.has(s.key)) { out.push(s); seen.add(s.key) }
+    }
+    return out
+  }, [quickSkills, usageTick])
 
-  // 最近用 top N · 已 track 的过滤存在的 · 不够就补默认(第一批高频)
+  const handlePick = useCallback((tpl: string, key: string) => {
+    try { trackSkillUsage(key) } catch { /* ignore */ }
+    onPick(tpl, key)
+  }, [onPick])
 
   return (
     <div style={rootStyle}>
       {/* Header */}
       <div style={headerStyle}>
-        <span style={sectionLabel}>能力</span>
+        <span style={sectionLabel}>🔥 核心能力</span>
         <Link href="/library" style={miniLink} title="打开完整能力库">
           ⇱ 完整库
         </Link>
@@ -118,6 +145,34 @@ export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props)
           <Settings2 size={11} strokeWidth={1.5} style={{ marginRight: 3 }} />
           管理
         </button>
+      </div>
+
+      {/* 2列 × 4行 核心高频技能胶囊（minmax(0, 1fr) 绝不横向截断） */}
+      <div style={twoColGrid}>
+        {topPills.map((s) => {
+          const shortNm = getShortSkillName(s)
+          const ic = ICON_MAP[s.key] || (/^[A-Za-z0-9_]+$/.test(s.icon || '') ? '✨' : s.icon) || '✨'
+          return (
+            <button
+              key={s.key}
+              type="button"
+              onClick={() => handlePick(s.prompt_tpl, s.key)}
+              title={`${s.full_name || shortNm} — ${s.hint || s.prompt_tpl}`}
+              style={pillBtn}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = HUNTER.PANEL_2
+                e.currentTarget.style.borderColor = HUNTER.THEME
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = '#fbfaf5'
+                e.currentTarget.style.borderColor = HUNTER.LINE
+              }}
+            >
+              <span style={pillIcon}>{ic}</span>
+              <span style={pillText}>{shortNm}</span>
+            </button>
+          )
+        })}
       </div>
 
       {/* ① 数据源 · 一行进度条 */}
@@ -129,10 +184,7 @@ export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props)
         subtitle={sources ? subOfSources(sources.summary) : ''}
       />
 
-      {/* ② 能力 · 工具与 SKILL 合成一条(`_22` 步 3)
-             原来是「工具箱」「SKILL 库」两行 —— 那是把我们的实现细节
-             推给了用户。他要判断的是"这个平台能替我做多少事",
-             一个数字就够了 */}
+      {/* ② 能力 · 工具与 SKILL 合成一条 */}
       <ProgressLine
         icon="✨"
         title="能力"
@@ -163,9 +215,6 @@ export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props)
             onDone={(msg) => {
               setInstallOpen(false)
               setInstalled(msg)
-              // 装完 SKILL 两份都要重拉:skills 给这个面板的类目下拉,
-              // caps 给合并后的能力计数与「最近用」。只刷一份的表现是
-              // "装好了但计数没动",用户会以为没装上
               listCatalogSkills().then(setSkills).catch(() => {})
               listCapabilities().then(setCaps).catch(() => {})
             }}
@@ -177,17 +226,6 @@ export default function CapabilityPanel({ onPick, onManage, refreshKey }: Props)
         <div style={okBox} onClick={() => setInstalled('')}>{installed}(点击关闭)</div>
       )}
 
-      {/* 「最近用」和「所有类目」已删(2026-08-30 导航重构)
-       *
-       * 侧栏能力区现在只留两行进度条:数据源 / 能力。
-       *
-       * 删的理由:这个区域现在**常驻在对话列表下方**(不再是独立标签),
-       * 高度必须收着 —— 原来这两块加起来 5 个按钮 + 十几个类目 chip,
-       * 会把对话列表挤没。
-       *
-       * 而且它们本来就是"完整库"的缩略版 —— 点右上角「完整库」进
-       * /library 能看到全部,不需要在侧栏重复一遍。
-       */}
       {gate !== null && <UnlockModal triggeredBy={gate || undefined} onClose={() => setGate(null)} />}
     </div>
   )
@@ -239,21 +277,76 @@ function subOfSources(s: Summary): string {
 const rootStyle: React.CSSProperties = {
   borderBottom: `1px solid ${HUNTER.LINE}`,
   paddingBottom: 8,
+  width: '100%',
+  maxWidth: '100%',
+  overflowX: 'hidden',
+  boxSizing: 'border-box',
 }
 
 const headerStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: 4,
-  padding: '10px 12px 6px',
+  padding: '8px 10px 6px',
+  boxSizing: 'border-box',
 }
 
 const sectionLabel: React.CSSProperties = {
   flex: 1,
+  minWidth: 0,
   fontSize: 11,
-  fontWeight: 600,
-  letterSpacing: 0.4,
-  color: HUNTER.INK_F,
+  fontWeight: 650,
+  letterSpacing: 0.3,
+  color: HUNTER.INK_S,
+}
+
+const twoColGrid: React.CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  gap: 5,
+  padding: '0 10px 6px',
+  width: '100%',
+  boxSizing: 'border-box',
+}
+
+const pillBtn: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 5,
+  minWidth: 0,
+  width: '100%',
+  overflow: 'hidden',
+  boxSizing: 'border-box',
+  padding: '5px 7px',
+  background: '#fbfaf5',
+  border: `1px solid ${HUNTER.LINE}`,
+  borderRadius: 7,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  fontSize: 11.5,
+  color: HUNTER.INK,
+  fontWeight: 550,
+  textAlign: 'left',
+  transition: 'background .12s, border-color .12s',
+}
+
+const pillIcon: React.CSSProperties = {
+  flexShrink: 0,
+  width: 14,
+  height: 14,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  fontSize: 12,
+  lineHeight: 1,
+}
+
+const pillText: React.CSSProperties = {
+  minWidth: 0,
+  flex: 1,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
 }
 
 const miniLink: React.CSSProperties = {
@@ -263,6 +356,7 @@ const miniLink: React.CSSProperties = {
   padding: '2px 6px',
   borderRadius: 4,
   fontFamily: 'inherit',
+  flexShrink: 0,
 }
 
 const miniBtn: React.CSSProperties = {
@@ -275,6 +369,7 @@ const miniBtn: React.CSSProperties = {
   cursor: 'pointer',
   padding: '2px 4px',
   fontFamily: 'inherit',
+  flexShrink: 0,
 }
 
 const progressWrap: React.CSSProperties = {
@@ -283,7 +378,7 @@ const progressWrap: React.CSSProperties = {
 
 const progressLink: React.CSSProperties = {
   display: 'block',
-  padding: '6px 8px',
+  padding: '5px 8px',
   borderRadius: 6,
   textDecoration: 'none',
   color: 'inherit',

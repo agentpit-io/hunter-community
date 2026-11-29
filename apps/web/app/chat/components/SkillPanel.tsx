@@ -1,86 +1,176 @@
 'use client'
 
-// 侧栏「能力」区 · Claude 风精简版（2026-08 方案 C）:
-//   1. 顶部固定 4 张常用（2×2 网格）· 一步触达
-//   2. 「查看全部工具 (N) →」一行文字链 · 点开右滑抽屉
-//   3. 抽屉里 12+ SKILL 按 4 大类展示：单股 / 组合 / 决策 / 自建
-//   4. 历史对话区因此获得 +400px 高度
-//
-// 为什么不直接列 MCP 工具名:技术上底层是 truesource_get_quote / kronos_kronos_forecast 之类,
-// 用户看不懂也不知道能拿它干嘛。这里展示的是用用户语言写的能力卡,
-// 点一下把提问模板填进输入框,光标停在 {股票} 上直接打名字。
-//
-// 【未解锁时的行为】能力卡**照常全部显示**,只是标一把小锁;点下去弹申请引导。
-// 藏起来会让用户以为开源版没这些能力 —— 恰恰相反,我们要让他看见再去拿 key。
-// 自建能力(custom:)不门控:那是用户自己接的数据源,与平台 key 无关。
+// 侧栏「能力」区 · 0ms 秒开 + 严禁横向溢出 + 紧凑分类直展版（2026-11）：
+//   1. 首屏通过 getInitialSkills() 0ms 同步渲染（内存 → localStorage → BUILTIN_QUICK_SKILLS），绝无空白等待
+//   2. 顶部「🔥 核心常用 / 最近用」2 列 × 4 行 = 8 张王牌高频胶囊卡（minmax(0, 1fr) minmax(0, 1fr) 绝不撑宽溢出）
+//   3. 中部轻量快速搜索过滤框（🔍 搜索金融能力...），支持按短名/全名/提示词秒筛
+//   4. 下方按精选分类（⚡ 盘面与速查 / 🧭 深度投研与估值 / 🛡️ 排雷与风控 / 🎯 选股与组合）在侧栏内直接展开双列网格
+//   5. 底部固定保留「查看全部能力抽屉 / 能力库 (N) →」与「⚙ 管理」入口
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { LucideIcon } from 'lucide-react'
+import Link from 'next/link'
 import {
-  BarChart3,
-  TrendingUp,
-  ClipboardList,
-  SearchCode,
-  PenLine,
-  Scale,
-  Newspaper,
-  Sunrise,
-  Target,
-  Waves,
-  Sliders,
   ChevronRight,
   X,
   Star,
   Settings2,
-  Lock,
+  Search,
 } from 'lucide-react'
 import { HUNTER } from '../../lib/hunter-theme'
-import { listSkills, type SkillItem } from '../lib/skillClient'
-import { getUnlockStatus, onUnlockChange, peekUnlockStatus } from '../lib/unlockClient'
-import UnlockModal from './UnlockModal'
+import {
+  getInitialSkills,
+  getShortSkillName,
+  listSkills,
+  type SkillItem,
+} from '../lib/skillClient'
+import { getRecentSkills, trackSkillUsage } from '../lib/skillUsage'
 
-// SKILL key → 细线 outline 图标 · 对齐设计稿的灰色单色风格 · 后端 emoji 只作兜底
-const SKILL_ICON: Record<string, LucideIcon> = {
-  quote: BarChart3,
-  forecast: TrendingUp,
-  report: ClipboardList,
-  compare: SearchCode,
-  thesis: PenLine,
-  debate: Scale,
-  // 自选股整合（P0-P2）
-  stock_news: Newspaper,
-  watchlist_daily: Sunrise,
-  portfolio_advice: Target,
-  portfolio_stress: Waves,
-  // 持仓建议 Sprint 1
-  risk_profile: Sliders,
+// 顶部 8 张核心王牌技能默认顺序
+const CORE_FAVORITE_KEYS = [
+  'hunter_index_macd_divergence_alert',
+  'hunter_start_sector_stock_valuation',
+  'hunter_start_company_equity_essence',
+  'debate',
+  'hunter_expert_trading_record_exporter',
+  'compare',
+  'magic_screener',
+  'stock_deep_analysis',
+]
+
+// 侧栏直展 4 大精选分类映射
+type SidebarGroupKey = '⚡ 盘面与速查' | '🧭 深度投研与估值' | '🛡️ 排雷与风控' | '🎯 选股与组合'
+
+const SIDEBAR_GROUPS: Array<{ key: SidebarGroupKey; subtitle: string }> = [
+  { key: '⚡ 盘面与速查', subtitle: '行情 · 走势 · 技术面 · 盘后' },
+  { key: '🧭 深度投研与估值', subtitle: '深研 · 辩论 · 复盘导出 · 财报 · DCF' },
+  { key: '🛡️ 排雷与风控', subtitle: '真假便宜 · 赚钱机器 · 杀猪盘 · 尽调' },
+  { key: '🎯 选股与组合', subtitle: '魔法选股 · 因子IC · 定投 · 组合调仓' },
+]
+
+const KEY_TO_SIDEBAR_GROUP: Record<string, SidebarGroupKey> = {
+  // ⚡ 盘面与速查
+  hunter_index_macd_divergence_alert: '⚡ 盘面与速查',
+  quote: '⚡ 盘面与速查',
+  forecast: '⚡ 盘面与速查',
+  compare: '⚡ 盘面与速查',
+  technical_dashboard: '⚡ 盘面与速查',
+  daily_market_brief: '⚡ 盘面与速查',
+  after_close_review: '⚡ 盘面与速查',
+  stock_news: '⚡ 盘面与速查',
+  news_signal_digest: '⚡ 盘面与速查',
+  uzi_quick_scan: '⚡ 盘面与速查',
+  uzi_panel_only: '⚡ 盘面与速查',
+  uzi_catalysts: '⚡ 盘面与速查',
+  lhb_analyzer: '⚡ 盘面与速查',
+  // 🧭 深度投研与估值
+  debate: '🧭 深度投研与估值',
+  hunter_expert_trading_record_exporter: '🧭 深度投研与估值',
+  stock_deep_analysis: '🧭 深度投研与估值',
+  deep_analysis: '🧭 深度投研与估值',
+  report: '🧭 深度投研与估值',
+  earnings_review: '🧭 深度投研与估值',
+  fundamental_scorecard: '🧭 深度投研与估值',
+  thesis: '🧭 深度投研与估值',
+  uzi_dcf: '🧭 深度投研与估值',
+  uzi_comps: '🧭 深度投研与估值',
+  uzi_lbo: '🧭 深度投研与估值',
+  uzi_segmental_model: '🧭 深度投研与估值',
+  uzi_model_update: '🧭 深度投研与估值',
+  uzi_initiate: '🧭 深度投研与估值',
+  uzi_ic_memo: '🧭 深度投研与估值',
+  uzi_thesis: '🧭 深度投研与估值',
+  uzi_earnings: '🧭 深度投研与估值',
+  investor_panel: '🧭 深度投研与估值',
+  uzi: '🧭 深度投研与估值',
+  // 🛡️ 排雷与风控
+  hunter_start_sector_stock_valuation: '🛡️ 排雷与风控',
+  hunter_start_company_equity_essence: '🛡️ 排雷与风控',
+  watchlist_daily_brief: '🛡️ 排雷与风控',
+  announcement_impact: '🛡️ 排雷与风控',
+  investment_thesis_tracker: '🛡️ 排雷与风控',
+  uzi_dd: '🛡️ 排雷与风控',
+  uzi_scan_trap: '🛡️ 排雷与风控',
+  trap_detector: '🛡️ 排雷与风控',
+  portfolio_risk_check: '🛡️ 排雷与风控',
+  portfolio_stress: '🛡️ 排雷与风控',
+  // 🎯 选股与组合
+  magic_screener: '🎯 选股与组合',
+  stock_screener_builder: '🎯 选股与组合',
+  uzi_screen: '🎯 选股与组合',
+  factor_research: '🎯 选股与组合',
+  etf_dca_planner: '🎯 选股与组合',
+  backtest_quality_auditor: '🎯 选股与组合',
+  fin_daily: '🎯 选股与组合',
+  watchlist_daily: '🎯 选股与组合',
+  portfolio_advice: '🎯 选股与组合',
+  risk_profile: '🎯 选股与组合',
+  uzi_returns: '🎯 选股与组合',
+  uzi_rebalance: '🎯 选股与组合',
+  trading_journal: '🎯 选股与组合',
 }
 
-// 常用 4 张（硬编码 · 覆盖单股+组合+决策 3 大高频场景）
-// 未来可改为按用户点击频次动态计算
-const FAVORITE_KEYS = ['quote', 'watchlist_daily', 'portfolio_advice', 'portfolio_stress']
-
-// 4 大分类 · 每个 SKILL 归到某一类（未在此列表的自动进"自建"）
-const SKILL_CATEGORY: Record<string, '单股' | '组合' | '决策' | '自建'> = {
-  quote: '单股',
-  forecast: '单股',
-  report: '单股',
-  compare: '单股',
-  thesis: '单股',
-  stock_news: '单股',
-  watchlist_daily: '组合',
-  portfolio_advice: '组合',
-  risk_profile: '组合',
-  debate: '决策',
-  portfolio_stress: '决策',
+function resolveSidebarGroup(s: SkillItem): SidebarGroupKey {
+  if (KEY_TO_SIDEBAR_GROUP[s.key]) return KEY_TO_SIDEBAR_GROUP[s.key]
+  const cat = s.category || ''
+  if (cat.includes('快速') || cat.includes('事件')) return '⚡ 盘面与速查'
+  if (cat.includes('风控') || cat.includes('尽调')) return '🛡️ 排雷与风控'
+  if (cat.includes('组合') || cat.includes('策略') || cat.includes('交易') || cat.includes('量化')) return '🎯 选股与组合'
+  return '🧭 深度投研与估值'
 }
 
-const CATEGORY_ORDER: Array<'单股' | '组合' | '决策' | '自建'> = ['单股', '组合', '决策', '自建']
-const CATEGORY_HINT: Record<string, string> = {
-  单股: '单只股票 · 速查 / 预测 / 财报 / 新闻',
-  组合: '你的自选/持仓 · 日报 / 建议 / 画像',
-  决策: '深度推演 · 辩论 / 情景模拟',
-  自建: '你自己创建的能力',
+// 图标美化映射（当后端返回 Material 英文图标名或空时回落至高辨识度 Emoji）
+const FALLBACK_EMOJI_BY_KEY: Record<string, string> = {
+  hunter_index_macd_divergence_alert: '📈',
+  hunter_start_sector_stock_valuation: '🛡️',
+  hunter_start_company_equity_essence: '🖨️',
+  debate: '⚖️',
+  hunter_expert_trading_record_exporter: '📋',
+  compare: '🔍',
+  magic_screener: '🧙‍♂️',
+  stock_deep_analysis: '📊',
+  deep_analysis: '📊',
+  quote: '📊',
+  forecast: '📈',
+  report: '📋',
+  thesis: '📝',
+  stock_news: '📰',
+  news_signal_digest: '📰',
+  watchlist_daily: '🌅',
+  watchlist_daily_brief: '🛡️',
+  portfolio_advice: '🎯',
+  portfolio_stress: '🌊',
+  portfolio_risk_check: '🛡️',
+  risk_profile: '🎚️',
+  fin_daily: '🤖',
+  daily_market_brief: '🌅',
+  announcement_impact: '📑',
+  earnings_review: '📊',
+  technical_dashboard: '📐',
+  fundamental_scorecard: '🏛️',
+  after_close_review: '🌇',
+  factor_research: '🧪',
+  etf_dca_planner: '📅',
+  investment_thesis_tracker: '🧭',
+  backtest_quality_auditor: '🔍',
+  stock_screener_builder: '🎯',
+  trading_journal: '📓',
+  investor_panel: '🗳️',
+  lhb_analyzer: '🐉',
+  trap_detector: '⚠️',
+  uzi: '🧭',
+}
+
+function getDisplayIcon(s: SkillItem): string {
+  if (FALLBACK_EMOJI_BY_KEY[s.key]) return FALLBACK_EMOJI_BY_KEY[s.key]
+  const ic = (s.icon || '').trim()
+  if (!ic || /^[A-Za-z0-9_]+$/.test(ic)) return '✨'
+  return ic
+}
+
+function getTooltipTitle(s: SkillItem): string {
+  const full = s.full_name || s.name || getShortSkillName(s)
+  const hint = s.hint || s.prompt_tpl || ''
+  return hint && !hint.startsWith(full) ? `${full} — ${hint}` : hint || full
 }
 
 interface Props {
@@ -90,26 +180,21 @@ interface Props {
 }
 
 export default function SkillPanel({ onPick, onManage, refreshKey = 0 }: Props) {
-  const [items, setItems] = useState<SkillItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [failed, setFailed] = useState(false)
+  // 0ms 首屏同步初始化：永不返回 null，永不空白闪烁
+  const [items, setItems] = useState<SkillItem[]>(() => getInitialSkills())
+  const [searchQuery, setSearchQuery] = useState('')
   const [drawer, setDrawer] = useState(false)
-  // null = 还没问出来 · 此时不拦,避免网络慢时误挡住能用的用户
-  const [unlocked, setUnlocked] = useState<boolean | null>(
-    peekUnlockStatus()?.unlocked ?? null,
-  )
-  const [gate, setGate] = useState<string | null>(null)   // 被拦下的能力名 · 非空则弹窗
+  const [usageTick, setUsageTick] = useState(0)
 
   const load = useCallback(async () => {
     try {
       const d = await listSkills()
-      setItems((d.items || []).filter((x) => x.enabled))
-      setFailed(false)
+      const enabledItems = (d.items || []).filter((x) => x.enabled !== false)
+      if (enabledItems.length > 0) {
+        setItems(enabledItems)
+      }
     } catch (e) {
-      console.warn('[skill] load failed:', e)
-      setFailed(true)
-    } finally {
-      setLoading(false)
+      console.warn('[skill] revalidate failed, using cached skills:', e)
     }
   }, [])
 
@@ -117,77 +202,150 @@ export default function SkillPanel({ onPick, onManage, refreshKey = 0 }: Props) 
     void load()
   }, [load, refreshKey])
 
-  // 解锁状态:自己拉一次 + 订阅别处(左下角按钮弹窗)保存 key 后的变化
+  // usage 变了(自己 track 或另一个 tab 改了)重取一次
   useEffect(() => {
-    void getUnlockStatus().then((st) => setUnlocked(st.unlocked))
-    return onUnlockChange((st) => setUnlocked(st.unlocked))
+    const handler = () => setUsageTick((n) => n + 1)
+    window.addEventListener('hunter-skill-usage', handler)
+    window.addEventListener('storage', handler)
+    return () => {
+      window.removeEventListener('hunter-skill-usage', handler)
+      window.removeEventListener('storage', handler)
+    }
   }, [])
 
-  // 拆分常用 vs 全部
-  const favorites = useMemo(() => {
+  // 顶部 8 张精选高频胶囊（2 列 × 4 行）：融合核心王牌技能 + 用户最近使用
+  const topFavorites = useMemo(() => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const _ = usageTick
     const byKey = new Map(items.map((s) => [s.key, s]))
-    return FAVORITE_KEYS.map((k) => byKey.get(k)).filter(Boolean) as SkillItem[]
-  }, [items])
+    let recent: string[] = []
+    try {
+      recent = getRecentSkills(6)
+    } catch {
+      /* ignore */
+    }
+    const out: SkillItem[] = []
+    const seen = new Set<string>()
+    // 优先保证核心 5 大王牌（大盘背离哨兵、真假便宜排雷、赚钱机器体检、多专家辩论、专家复盘导出）常驻前列
+    for (const k of CORE_FAVORITE_KEYS.slice(0, 5)) {
+      const s = byKey.get(k)
+      if (s && !seen.has(k)) {
+        out.push(s)
+        seen.add(k)
+      }
+    }
+    // 融合用户最近点击
+    for (const k of recent) {
+      if (out.length >= 8) break
+      const s = byKey.get(k)
+      if (s && !seen.has(k)) {
+        out.push(s)
+        seen.add(k)
+      }
+    }
+    // 补齐 8 张核心常用
+    for (const k of CORE_FAVORITE_KEYS) {
+      if (out.length >= 8) break
+      if (seen.has(k)) continue
+      const s = byKey.get(k)
+      if (s) {
+        out.push(s)
+        seen.add(k)
+      }
+    }
+    for (const s of items) {
+      if (out.length >= 8) break
+      if (!seen.has(s.key)) {
+        out.push(s)
+        seen.add(s.key)
+      }
+    }
+    return out
+  }, [items, usageTick])
 
-  const locked = unlocked === false
+  // 搜索过滤 + 侧栏分类直展
+  const groupedSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    const filtered = q
+      ? items.filter((s) => {
+          const shortNm = getShortSkillName(s).toLowerCase()
+          const fullNm = (s.full_name || s.name || '').toLowerCase()
+          const hint = (s.hint || '').toLowerCase()
+          const key = s.key.toLowerCase()
+          return shortNm.includes(q) || fullNm.includes(q) || hint.includes(q) || key.includes(q)
+        })
+      : items
+
+    const map: Record<SidebarGroupKey, SkillItem[]> = {
+      '⚡ 盘面与速查': [],
+      '🧭 深度投研与估值': [],
+      '🛡️ 排雷与风控': [],
+      '🎯 选股与组合': [],
+    }
+    for (const s of filtered) {
+      map[resolveSidebarGroup(s)].push(s)
+    }
+    return map
+  }, [items, searchQuery])
 
   const handlePick = useCallback(
     (tpl: string, key: string) => {
-      // 内置能力要平台 key;自建的是用户自己的数据源,放行
-      if (locked && !key.startsWith('custom:')) {
-        const name = items.find((x) => x.key === key)?.name || ''
-        setDrawer(false)
-        setGate(name)
-        return
+      try {
+        trackSkillUsage(key)
+      } catch {
+        /* ignore */
       }
       setDrawer(false)
       onPick(tpl, key)
     },
-    [onPick, locked, items],
+    [onPick],
   )
-
-  if (loading || failed || items.length === 0) return null
 
   return (
     <>
-      <div style={{ borderBottom: `1px solid ${HUNTER.LINE}`, paddingBottom: 8, marginBottom: 4 }}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '10px 12px 6px' }}>
-          <div style={sectionLabel}>常用工具</div>
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '100%',
+          overflowX: 'hidden',
+          boxSizing: 'border-box',
+          paddingBottom: 10,
+        }}
+      >
+        {/* 顶部标题栏 */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            padding: '10px 10px 6px',
+            boxSizing: 'border-box',
+          }}
+        >
+          <div style={sectionLabel}>🔥 核心常用 / 最近用</div>
+          <Link
+            href="/library"
+            style={{ ...miniLink, textDecoration: 'none', marginRight: 8 }}
+            title="打开完整能力库"
+          >
+            ⇱ 完整库
+          </Link>
           <button onClick={onManage} style={miniLink} title="管理你的能力">
-            <Settings2 size={11} strokeWidth={1.5} style={{ marginRight: 3 }} />
+            <Settings2 size={11} strokeWidth={1.5} style={{ marginRight: 2 }} />
             管理
           </button>
         </div>
 
-        {/* 顶部 2x2 网格 · 4 张常用 */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: 6,
-            padding: '0 10px',
-          }}
-        >
-          {favorites.length === 0 && (
-            <div
-              style={{
-                gridColumn: '1 / -1',
-                padding: '6px 8px',
-                fontSize: 11.5,
-                color: HUNTER.INK_F,
-              }}
-            >
-              未加载常用工具 · 点下方"查看全部"
-            </div>
-          )}
-          {favorites.map((s) => {
-            const Icon = SKILL_ICON[s.key]
+        {/* 顶部 2列×4行 = 8 张核心高频胶囊卡（minmax(0, 1fr) 严禁横向撑爆） */}
+        <div style={twoColGrid}>
+          {topFavorites.map((s) => {
+            const shortName = getShortSkillName(s)
+            const iconText = getDisplayIcon(s)
             return (
               <button
                 key={s.key}
                 onClick={() => handlePick(s.prompt_tpl, s.key)}
-                title={s.hint || s.prompt_tpl}
-                style={favBtn}
+                title={getTooltipTitle(s)}
+                style={pillBtnCore}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = HUNTER.PANEL_2
                   e.currentTarget.style.borderColor = HUNTER.THEME
@@ -197,34 +355,97 @@ export default function SkillPanel({ onPick, onManage, refreshKey = 0 }: Props) 
                   e.currentTarget.style.borderColor = HUNTER.LINE
                 }}
               >
-                <span style={favIconWrap}>
-                  {Icon ? <Icon size={14} strokeWidth={1.5} /> : <span style={{ fontSize: 13 }}>{s.icon}</span>}
-                </span>
-                <span style={favName}>{s.name}</span>
-                {locked && (
-                  <Lock size={10} strokeWidth={1.6}
-                    style={{ color: HUNTER.SOFT, flexShrink: 0 }} />
-                )}
+                <span style={pillIconWrap}>{iconText}</span>
+                <span style={pillText}>{shortName}</span>
               </button>
             )
           })}
         </div>
 
-        {/* 全部工具入口 */}
-        <button onClick={() => setDrawer(true)} style={viewAllBtn}>
-          <span style={{ flex: 1, textAlign: 'left' }}>查看全部工具 ({items.length})</span>
-          <ChevronRight size={13} strokeWidth={1.8} />
-        </button>
+        {/* 快速搜索过滤框 */}
+        <div style={{ padding: '8px 10px 4px', boxSizing: 'border-box' }}>
+          <div style={searchBoxWrap}>
+            <Search size={12} style={{ color: HUNTER.INK_F, flexShrink: 0 }} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索金融能力 (如 MACD/排雷/DCF)..."
+              style={searchInput}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                style={clearSearchBtn}
+                title="清空搜索"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 下半部分：按 4 大精选分类直接在侧栏内垂直展开双列能力网格 */}
+        <div style={{ padding: '2px 0 4px', boxSizing: 'border-box' }}>
+          {SIDEBAR_GROUPS.map((grp) => {
+            const list = groupedSections[grp.key] || []
+            if (list.length === 0) return null
+            return (
+              <div key={grp.key} style={{ marginTop: 8 }}>
+                <div style={groupHeader}>
+                  <span style={groupTitle}>{grp.key}</span>
+                  <span style={groupCount}>{list.length}</span>
+                </div>
+                <div style={twoColGrid}>
+                  {list.map((s) => {
+                    const shortName = getShortSkillName(s)
+                    const iconText = getDisplayIcon(s)
+                    return (
+                      <button
+                        key={s.key}
+                        onClick={() => handlePick(s.prompt_tpl, s.key)}
+                        title={getTooltipTitle(s)}
+                        style={pillBtn}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.background = HUNTER.PANEL_2
+                          e.currentTarget.style.borderColor = HUNTER.THEME
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.background = '#ffffff'
+                          e.currentTarget.style.borderColor = HUNTER.LINE
+                        }}
+                      >
+                        <span style={pillIconWrap}>{iconText}</span>
+                        <span style={pillText}>{shortName}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* 底部：全部能力抽屉入口 */}
+        <div style={{ padding: '8px 10px 0', boxSizing: 'border-box' }}>
+          <button onClick={() => setDrawer(true)} style={viewAllBtn}>
+            <span style={{ flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              查看全部能力抽屉 / 能力库 ({items.length})
+            </span>
+            <ChevronRight size={13} strokeWidth={1.8} style={{ flexShrink: 0 }} />
+          </button>
+        </div>
       </div>
 
       {/* 抽屉 · 全部工具（右滑） */}
       {drawer && (
-        <SkillDrawer items={items} locked={locked} onClose={() => setDrawer(false)}
-          onPick={handlePick} onManage={onManage} />
-      )}
-
-      {gate !== null && (
-        <UnlockModal triggeredBy={gate || undefined} onClose={() => setGate(null)} />
+        <SkillDrawer
+          items={items}
+          onClose={() => setDrawer(false)}
+          onPick={handlePick}
+          onManage={onManage}
+        />
       )}
     </>
   )
@@ -233,22 +454,24 @@ export default function SkillPanel({ onPick, onManage, refreshKey = 0 }: Props) 
 /** 全部工具抽屉 · 分类展示 · 覆盖 sidebar 之上 */
 function SkillDrawer({
   items,
-  locked,
   onClose,
   onPick,
   onManage,
 }: {
   items: SkillItem[]
-  locked: boolean
   onClose: () => void
   onPick: (tpl: string, key: string) => void
   onManage: () => void
 }) {
   const grouped = useMemo(() => {
-    const map: Record<string, SkillItem[]> = { 单股: [], 组合: [], 决策: [], 自建: [] }
+    const map: Record<SidebarGroupKey, SkillItem[]> = {
+      '⚡ 盘面与速查': [],
+      '🧭 深度投研与估值': [],
+      '🛡️ 排雷与风控': [],
+      '🎯 选股与组合': [],
+    }
     for (const s of items) {
-      const cat = SKILL_CATEGORY[s.key] || '自建'
-      map[cat].push(s)
+      map[resolveSidebarGroup(s)].push(s)
     }
     return map
   }, [items])
@@ -261,7 +484,7 @@ function SkillDrawer({
           <div>
             <div style={{ fontSize: 15, fontWeight: 650, color: HUNTER.INK }}>全部分析工具</div>
             <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginTop: 2 }}>
-              {items.length} 个能力 · {locked ? '点击了解如何解锁' : '点击填入输入框'}
+              {items.length} 个能力 · 点击填入输入框
             </div>
           </div>
           <button onClick={onClose} style={closeBtn} aria-label="关闭">
@@ -271,23 +494,30 @@ function SkillDrawer({
 
         {/* 分类列表 · 可滚动 */}
         <div style={drawerBody}>
-          {CATEGORY_ORDER.map((cat) => {
-            const list = grouped[cat] || []
+          {SIDEBAR_GROUPS.map((grp) => {
+            const list = grouped[grp.key] || []
             if (list.length === 0) return null
             return (
-              <section key={cat} style={{ marginBottom: 18 }}>
+              <section key={grp.key} style={{ marginBottom: 18 }}>
                 <div style={catHead}>
-                  <span style={catName}>{cat}</span>
-                  <span style={catHint}>{CATEGORY_HINT[cat]}</span>
+                  <span style={catName}>{grp.key}</span>
+                  <span style={catHint}>{grp.subtitle}</span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+                    gap: 8,
+                  }}
+                >
                   {list.map((s) => {
-                    const Icon = SKILL_ICON[s.key]
+                    const shortName = getShortSkillName(s)
+                    const iconText = getDisplayIcon(s)
                     return (
                       <button
                         key={s.key}
                         onClick={() => onPick(s.prompt_tpl, s.key)}
-                        title={s.hint || s.prompt_tpl}
+                        title={getTooltipTitle(s)}
                         style={drawerCard}
                         onMouseEnter={(e) => {
                           e.currentTarget.style.background = HUNTER.BRAND_PALE
@@ -298,21 +528,12 @@ function SkillDrawer({
                           e.currentTarget.style.borderColor = HUNTER.LINE
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                          <span style={drawerIconWrap}>
-                            {Icon ? (
-                              <Icon size={15} strokeWidth={1.5} />
-                            ) : (
-                              <span style={{ fontSize: 14 }}>{s.icon || '⭐'}</span>
-                            )}
-                          </span>
-                          <span style={drawerCardName}>{s.name}</span>
-                          {locked && !s.key.startsWith('custom:') ? (
-                            <Lock size={10} strokeWidth={1.6}
-                              style={{ color: HUNTER.SOFT, marginLeft: 'auto' }} />
-                          ) : FAVORITE_KEYS.includes(s.key) ? (
-                            <Star size={10} strokeWidth={1.5} style={{ color: HUNTER.THEME, marginLeft: 'auto' }} />
-                          ) : null}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, minWidth: 0 }}>
+                          <span style={drawerIconWrap}>{iconText}</span>
+                          <span style={drawerCardName}>{shortName}</span>
+                          {CORE_FAVORITE_KEYS.includes(s.key) && (
+                            <Star size={10} strokeWidth={1.5} style={{ color: HUNTER.THEME, marginLeft: 'auto', flexShrink: 0 }} />
+                          )}
                         </div>
                         {s.hint && <div style={drawerCardHint}>{s.hint}</div>}
                       </button>
@@ -326,14 +547,9 @@ function SkillDrawer({
 
         {/* 抽屉底 */}
         <div style={drawerFoot}>
-          <a
-            href="/skills/skill-library.html"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={footLink}
-          >
-            浏览能力库（40+ 场景） →
-          </a>
+          <Link href="/library" style={footLink} onClick={onClose}>
+            浏览完整能力库（{items.length}+ 场景） →
+          </Link>
           <button
             onClick={() => {
               onClose()
@@ -352,11 +568,14 @@ function SkillDrawer({
 // ─────────── styles ───────────
 const sectionLabel: React.CSSProperties = {
   flex: 1,
+  minWidth: 0,
   fontSize: 11,
-  fontWeight: 600,
-  color: '#a0a098',
-  textTransform: 'uppercase',
-  letterSpacing: '.08em',
+  fontWeight: 650,
+  color: HUNTER.INK_S,
+  letterSpacing: '.02em',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
 }
 const miniLink: React.CSSProperties = {
   background: 'none',
@@ -367,52 +586,140 @@ const miniLink: React.CSSProperties = {
   fontSize: 11,
   display: 'inline-flex',
   alignItems: 'center',
+  flexShrink: 0,
 }
-const favBtn: React.CSSProperties = {
+
+// 双列网格：严禁写裸 '1fr 1fr'，强制 minmax(0, 1fr) 防止长文字把第一列撑爆
+const twoColGrid: React.CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  gap: 5,
+  padding: '0 10px',
+  width: '100%',
+  boxSizing: 'border-box',
+}
+
+const pillBtnBase: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
-  gap: 6,
-  padding: '9px 10px',
-  background: '#fbfaf5',
-  border: `1px solid ${HUNTER.LINE}`,
-  borderRadius: 8,
+  gap: 5,
+  minWidth: 0,
+  width: '100%',
+  overflow: 'hidden',
+  boxSizing: 'border-box',
+  padding: '6px 7px',
+  borderRadius: 7,
   cursor: 'pointer',
   fontFamily: 'inherit',
-  fontSize: 12.5,
+  fontSize: 12,
   color: HUNTER.INK,
   fontWeight: 500,
   textAlign: 'left',
   transition: 'background .12s, border-color .12s',
-  minHeight: 34,
+  minHeight: 30,
 }
-const favIconWrap: React.CSSProperties = {
+
+const pillBtnCore: React.CSSProperties = {
+  ...pillBtnBase,
+  background: '#fbfaf5',
+  border: `1px solid ${HUNTER.LINE}`,
+  fontWeight: 550,
+}
+
+const pillBtn: React.CSSProperties = {
+  ...pillBtnBase,
+  background: '#ffffff',
+  border: `1px solid ${HUNTER.LINE}`,
+}
+
+const pillIconWrap: React.CSSProperties = {
   flexShrink: 0,
-  width: 16,
-  height: 16,
+  width: 15,
+  height: 15,
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  color: HUNTER.THEME,
+  fontSize: 12.5,
+  lineHeight: 1,
 }
-const favName: React.CSSProperties = {
+
+const pillText: React.CSSProperties = {
+  minWidth: 0,
   flex: 1,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  lineHeight: 1.25,
 }
-const viewAllBtn: React.CSSProperties = {
-  width: 'calc(100% - 20px)',
+
+const searchBoxWrap: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: 6,
-  margin: '8px 10px 0',
-  padding: '8px 10px',
+  padding: '5px 8px',
+  background: '#ffffff',
+  border: `1px solid ${HUNTER.LINE}`,
+  borderRadius: 7,
+  width: '100%',
+  boxSizing: 'border-box',
+}
+
+const searchInput: React.CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  border: 'none',
+  outline: 'none',
+  background: 'transparent',
+  fontSize: 11.5,
+  color: HUNTER.INK,
+  fontFamily: 'inherit',
+}
+
+const clearSearchBtn: React.CSSProperties = {
+  background: 'none',
+  border: 'none',
+  padding: 2,
+  cursor: 'pointer',
+  color: HUNTER.INK_F,
+  display: 'inline-flex',
+  alignItems: 'center',
+  flexShrink: 0,
+}
+
+const groupHeader: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  padding: '4px 10px 4px',
+  boxSizing: 'border-box',
+}
+
+const groupTitle: React.CSSProperties = {
+  fontSize: 11,
+  fontWeight: 650,
+  color: HUNTER.INK_F,
+  letterSpacing: '.02em',
+}
+
+const groupCount: React.CSSProperties = {
+  fontSize: 10,
+  color: '#a0a098',
+  fontVariantNumeric: 'tabular-nums',
+}
+
+const viewAllBtn: React.CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  padding: '7px 10px',
   background: 'none',
   border: `1px dashed ${HUNTER.LINE}`,
   borderRadius: 8,
   cursor: 'pointer',
   fontFamily: 'inherit',
-  fontSize: 12,
+  fontSize: 11.5,
   color: HUNTER.INK_S,
   fontWeight: 500,
   transition: 'border-color .12s, color .12s',
@@ -479,6 +786,10 @@ const catHint: React.CSSProperties = {
 }
 const drawerCard: React.CSSProperties = {
   display: 'block',
+  minWidth: 0,
+  width: '100%',
+  boxSizing: 'border-box',
+  overflow: 'hidden',
   padding: '10px 12px',
   background: '#fff',
   border: `1px solid ${HUNTER.LINE}`,
@@ -490,17 +801,18 @@ const drawerCard: React.CSSProperties = {
 }
 const drawerIconWrap: React.CSSProperties = {
   flexShrink: 0,
-  width: 20,
-  height: 20,
+  width: 18,
+  height: 18,
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  color: HUNTER.THEME,
+  fontSize: 14,
 }
 const drawerCardName: React.CSSProperties = {
   fontSize: 13,
   fontWeight: 600,
   color: HUNTER.INK,
+  minWidth: 0,
   flex: 1,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
