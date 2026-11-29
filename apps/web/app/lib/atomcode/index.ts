@@ -375,6 +375,18 @@ async function sendMessage(req: Request, sid: string, token: string, deps: Adapt
       `找不到就如实说「没找到这个能力」，不要假装按它做了。\n</hunter-skill>`
   }
 
+  // 若调用大盘多周期 MACD 背离哨兵 Skill（或提问涉及大盘指数多周期 MACD 顶底背离），自动注入六大指数多周期确定性真值表
+  const isIndexMacdQuery =
+    skillKey === 'hunter_index_macd_divergence_alert' ||
+    (/MACD|背离|齿轮咬合|大盘多周期|抄底逃顶/i.test(userText) &&
+      /大盘|指数|上证|沪指|创业板|科创50|深证成指|深成指|沪深300|中证500/.test(userText))
+  if (isIndexMacdQuery) {
+    const macdCtx = await deps.hermes('GET', '/api/market/index-macd-divergence/context?indices=all', token)
+    if (macdCtx.ok && macdCtx.data?.truth_context) {
+      prompt += `\n\n<hunter-index-macd-truth>\n${macdCtx.data.truth_context}\n</hunter-index-macd-truth>`
+    }
+  }
+
   const reqModelStr = body.model
     ? `${body.model.providerID || ''}/${body.model.modelID || ''}`
     : 'default'

@@ -22,6 +22,7 @@ _PUBLIC_PATHS = {
     "/api/auth/status",
     "/api/auth/local-session",   # single-user mode · see routers/auth.py
     "/api/agent/health",
+    "/api/chat/skills",
 }
 
 # Prefix-match public paths · public market data + public-share endpoints only
@@ -93,6 +94,9 @@ _PUBLIC_PREFIXES = (
     "/api/workflows/",
     # M4：合作券商数据源与只读授权管理前缀（走可选身份识别 + OAuth Scope 强核验）
     "/api/broker/",
+    # 大盘指数多周期与分时 MACD 顶底背离共振哨兵公开行情计算接口
+    "/api/market/",
+    "/api/v1/market/",
 )
 
 

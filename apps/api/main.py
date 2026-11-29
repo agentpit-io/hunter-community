@@ -526,6 +526,10 @@ from app.routers import broker_connector as broker_connector_router
 app.include_router(broker_connector_router.router, prefix="/api")
 app.include_router(broker_connector_router.internal_router, prefix="/api")
 
+# 大盘指数多周期与分时 MACD 顶底背离共振哨兵 API（/api/market/index-macd-divergence）
+from app.routers import market as market_router
+app.include_router(market_router.router, prefix="/api")
+
 @app.get("/api/health")
 async def health():
     # hunter_api_key 字段让 docker healthcheck 和运维一眼看出 SaaS 功能可不可用

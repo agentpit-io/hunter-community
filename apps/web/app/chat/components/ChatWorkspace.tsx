@@ -24,6 +24,7 @@ import SessionHeader from './SessionHeader'
 import DebateProgressCard, { type DebatePhase } from './DebateProgressCard'
 import KpredProgressCard from './KpredProgressCard'
 import SkillStagedCard from './SkillStagedCard'
+import IndexMacdAlertBanner from './IndexMacdAlertBanner'
 import { runDebate, listSessionDebates, isAbortError, type DebateProgressEvent, type DebateDepth } from '../lib/debateClient'
 import { runKpred, listSessionKpreds, extractDays, type KpredProgressEvent } from '../lib/kpredClient'
 
@@ -1126,6 +1127,16 @@ export default function ChatWorkspace({
           onSessionDeleted={onSessionDeleted}
         />
       )}
+
+      {/* 大盘多周期 MACD 背离哨兵 · 自动预警提示卡与三大核心指数实时状态胶囊 */}
+      <IndexMacdAlertBanner
+        onTriggerDeepDive={(promptText, skillKey, shouldAutoSend) => {
+          onPickSkill?.(promptText, skillKey)
+          if (shouldAutoSend && sessionId && !busy) {
+            void handleSend(promptText)
+          }
+        }}
+      />
 
       {error && (
         <div

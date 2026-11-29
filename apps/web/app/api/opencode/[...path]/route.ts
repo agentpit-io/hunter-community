@@ -803,6 +803,21 @@ async function handle(req: Request, segs: string[]): Promise<Response> {
 - 找不到这个 skill 时,**如实告诉用户"没找到这个能力"**,不要假装按它做了。`
         }
 
+        // ── 大盘多周期 MACD 背离哨兵 · 自动注入六大指数多周期确定性真值表 ──
+        const userTextCombined = Array.isArray(body.parts)
+          ? body.parts.filter((p: any) => p?.type === 'text').map((p: any) => String(p.text || '')).join('\n')
+          : ''
+        const isIndexMacdSkill =
+          pickedSkill === 'hunter_index_macd_divergence_alert' ||
+          (/MACD|背离|齿轮咬合|大盘多周期|抄底逃顶/i.test(userTextCombined) &&
+            /大盘|指数|上证|沪指|创业板|科创50|深证成指|深成指|沪深300|中证500/.test(userTextCombined))
+        if (isIndexMacdSkill) {
+          const macdCtx = await hermes('GET', '/api/market/index-macd-divergence/context?indices=all', token)
+          if (macdCtx.ok && macdCtx.data?.truth_context) {
+            body.system = `${body.system || ''}\n\n${macdCtx.data.truth_context}`
+          }
+        }
+
         const reqModelStr = body.model
           ? `${body.model.providerID || ''}/${body.model.modelID || ''}`
           : 'default'

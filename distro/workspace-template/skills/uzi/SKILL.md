@@ -1,15 +1,16 @@
 ---
 name: uzi
-description: A 股、港股与美股的投研总调度技能（覆盖全部 23 个金融技能），统筹深度研究、猎启板块个股真假便宜五维排雷、日常晨报、自选股排雷、公告解读、财报体检、56项技术面看板、90项基本面评分卡、组合风险巡检、盘后复盘、量化因子研究、ETF定投规划、投资论点跟踪、回测审计、大佬评审团、龙虎榜分析与杀猪盘识别。
+description: A 股、港股与美股的投研总调度技能（覆盖全部 24 个金融技能），统筹深度研究、大盘指数多周期与分时MACD顶底背离共振哨兵、猎启板块个股真假便宜五维排雷、日常晨报、自选股排雷、公告解读、财报体检、56项技术面看板、90项基本面评分卡、组合风险巡检、盘后复盘、量化因子研究、ETF定投规划、投资论点跟踪、回测审计、大佬评审团、龙虎榜分析与杀猪盘识别。
 user-invocable: true
 allowed-tools: mcp__uzi__stock_deep_analysis mcp__broker_market__get_quote mcp__broker_fundamental__get_financial_ratios mcp__broker_disclosure__search_announcements
 version: 3.3.0
 author: FloatFu-true & HunterCode Team
 license: MIT
 metadata:
-  tags: [finance, stocks, a-share, hong-kong, us-stocks, broker-envelope, dispatcher, 23-skills]
+  tags: [finance, stocks, a-share, hong-kong, us-stocks, broker-envelope, dispatcher, 24-skills]
   related_skills:
     - deep_analysis
+    - hunter_index_macd_divergence_alert
     - hunter_start_sector_stock_valuation
     - investor_panel
     - lhb_analyzer
@@ -43,9 +44,9 @@ hunter:
     - broker_disclosure_search_announcements
 ---
 
-# UZI 投研总调度器（23 个金融技能总路由器 · 券商数据信封版）
+# UZI 投研总调度器（24 个金融技能总路由器 · 券商数据信封版）
 
-作为 HunterCode 投研任务的总调度器（Dispatcher），你负责识别用户的投研意图、协调底层券商只读数据源（`broker_*` MCP）与既有数据工具的采集，支持**同会话快照复用**，并将任务精准分发至 23 个金融技能（7 个既有升级技能 + 9 个 P0 日常高频技能 + 7 个 P1 进阶研究技能）。
+作为 HunterCode 投研任务的总调度器（Dispatcher），你负责识别用户的投研意图、协调底层券商只读数据源（`broker_*` MCP）与既有数据工具的采集，支持**同会话快照复用**，并将任务精准分发至 24 个金融技能（7 个既有升级技能 + 10 个 P0 日常高频技能 + 7 个 P1 进阶研究技能）。
 
 ## 一、同会话行情与财报快照复用规则（防重复调工具）
 
@@ -56,7 +57,7 @@ hunter:
    - 若信封 `meta.is_fallback == true` 或 `quality.status == "degraded"`，必须在报告开头醒目注明：`[数据源切换提示：当前使用备用源，原因：<fallback_reason>]`。
    - 若字段值为 `null` 或位于 `missing_fields` 中，一律展示为 `—` 并说明缺失原因（如停牌、未披露），**严禁填 `0` 或自行编造数字**。
 
-## 二、23 个金融技能总路由表（用 `use_skill` 工具分发）
+## 二、24 个金融技能总路由表（用 `use_skill` 工具分发）
 
 分发时**必须调用 `use_skill` 工具**（参数传下划线技能名），不要去 `read_file` 技能文件路径：
 
@@ -69,7 +70,7 @@ hunter:
 6. **重大市场事件传导链分析**：参照系统内置 `market-event-analyst` 六步传导链方法论
 7. **全方位组合调度**：由本技能（`uzi`）统筹多技能串联
 
-### B. 9 个 P0 股民日常高频技能（早/中/晚每日必用）
+### B. 10 个 P0 股民日常高频技能（早/中/晚每日必用）
 8. **盘前市场晨报（08:30 今日观察卡）**：`use_skill(name="daily_market_brief")`
 9. **自选股排雷与异动日报**：`use_skill(name="watchlist_daily_brief")`
 10. **上市公司公告深度解读（带 PDF 页码溯源）**：`use_skill(name="announcement_impact")`
@@ -79,15 +80,16 @@ hunter:
 14. **持仓组合风险暴露与压力测试巡检**：`use_skill(name="portfolio_risk_check")`
 15. **15:30 盘后复盘与经验记忆沉淀**：`use_skill(name="after_close_review")`
 16. **猎启（Hunter Start）· 板块与个股真假便宜五维排雷**：当用户询问「真假便宜」「回本年限」「五维排雷」「安全边际」「某板块或某只股票现在到底便不便宜、是不是价值陷阱」时，必须路由调用 `use_skill(name="hunter_start_sector_stock_valuation")`
+17. **大盘指数多周期与分时 MACD 顶底背离共振哨兵**：当用户询问「大盘见底了吗」「大盘顶背离/底背离」「指数多周期MACD」「抄底逃顶信号」「分时背离」「齿轮咬合」「反弹能管几天」「黄金分割支撑阻力位」时，必须路由调用 `use_skill(name="hunter_index_macd_divergence_alert")`
 
 ### C. 7 个 P1 进阶与量化研究技能（M3 扩展支持）
-17. **因子有效性研究（IC/IR/分层回测）**：`use_skill(name="factor_research")`
-18. **ETF 定投正向测算与目标反推规划器**：`use_skill(name="etf_dca_planner")`
-19. **投资论点与失效条件持续跟踪**：`use_skill(name="investment_thesis_tracker")`
-20. **自然语言条件选股器构建**：`use_skill(name="stock_screener_builder")`
-21. **多源新闻水位线去重信号摘要**：`use_skill(name="news_signal_digest")`
-22. **交易与投研计划-复盘日志**：`use_skill(name="trading_journal")`
-23. **回测质量与未来函数审计器**：`use_skill(name="backtest_quality_auditor")`
+18. **因子有效性研究（IC/IR/分层回测）**：`use_skill(name="factor_research")`
+19. **ETF 定投正向测算与目标反推规划器**：`use_skill(name="etf_dca_planner")`
+20. **投资论点与失效条件持续跟踪**：`use_skill(name="investment_thesis_tracker")`
+21. **自然语言条件选股器构建**：`use_skill(name="stock_screener_builder")`
+22. **多源新闻水位线去重信号摘要**：`use_skill(name="news_signal_digest")`
+23. **交易与投研计划-复盘日志**：`use_skill(name="trading_journal")`
+24. **回测质量与未来函数审计器**：`use_skill(name="backtest_quality_auditor")`
 
 ## 三、三栏证据输出铁律（所有分析报告强制遵守）
 

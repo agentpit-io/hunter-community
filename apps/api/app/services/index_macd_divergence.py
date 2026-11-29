@@ -1,0 +1,1382 @@
+"""大盘指数多周期与分时 MACD 顶底背离确定性计算服务（`apps/api/app/services/index_macd_divergence.py`）。
+
+严格遵循《大盘指数多周期与分时MACD顶底背离自动预警Skill技术方案》与工程铁律：
+1. 仅聚焦 6 大核心大盘宽基指数：
+   - 上证指数 `000001.SH` (`sh000001`, 东财 `1.000001`)
+   - 创业板指 `399006.SZ` (`sz399006`, 东财 `0.399006`)
+   - 科创50 `000688.SH` (`sh000688`, 东财 `1.000688`)
+   - 深证成指 `399001.SZ` (`sz399001`, 东财 `0.399001`)
+   - 沪深300 `000300.SH` (`sh000300`, 东财 `1.000300`)
+   - 中证500 `000905.SH` (`sh000905`, 东财 `1.000905`)
+2. 支持 6 大周期：`5m`, `15m`, `30m`, `60m`, `1d`, `1w`。
+3. 内存级 TTL 缓存（分时 60 秒 TTL，日周线 300 秒 TTL，零磁盘落盘）。
+4. 真实多源 K 线获取（腾讯 `ifzq.gtimg.cn` 主源 -> 东方财富 `push2his.eastmoney.com` -> 新浪财经 K 线备源）。
+5. 严禁 Mock 兜底、严禁 `|| 0`、严禁假数据！算不出或接口未返回必须显 `"—"` 或 `None`。
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+import re
+import threading
+import time
+from typing import Any
+
+import httpx
+from loguru import logger
+
+from app.services.finance_data_client import (
+    CORE_INDEX_META,
+    CORE_INDEX_WHITELIST,
+    resolve_core_index,
+)
+
+_CN_TZ = timezone(timedelta(hours=8))
+
+DEFAULT_THREE_INDICES: tuple[str, ...] = ("000001.SH", "399006.SZ", "000688.SH")
+ALL_SIX_INDICES: tuple[str, ...] = (
+    "000001.SH",
+    "399006.SZ",
+    "000688.SH",
+    "399001.SZ",
+    "000300.SH",
+    "000905.SH",
+)
+SUPPORTED_PERIODS: tuple[str, ...] = ("5m", "15m", "30m", "60m", "1d", "1w")
+
+PERIOD_META: dict[str, dict[str, Any]] = {
+    "5m": {
+        "label": "5分钟",
+        "tencent_param": "m5",
+        "tencent_type": "mkline",
+        "sina_scale": "5",
+        "em_klt": "5",
+        "ttl_seconds": 60,
+        "expected_duration": "约 1~2 小时",
+        "gear_order": 1,
+    },
+    "15m": {
+        "label": "15分钟",
+        "tencent_param": "m15",
+        "tencent_type": "mkline",
+        "sina_scale": "15",
+        "em_klt": "15",
+        "ttl_seconds": 60,
+        "expected_duration": "约 1~2 个交易日",
+        "gear_order": 2,
+    },
+    "30m": {
+        "label": "30分钟",
+        "tencent_param": "m30",
+        "tencent_type": "mkline",
+        "sina_scale": "30",
+        "em_klt": "30",
+        "ttl_seconds": 60,
+        "expected_duration": "约 2~4 个交易日",
+        "gear_order": 3,
+    },
+    "60m": {
+        "label": "60分钟",
+        "tencent_param": "m60",
+        "tencent_type": "mkline",
+        "sina_scale": "60",
+        "em_klt": "60",
+        "ttl_seconds": 60,
+        "expected_duration": "约 3~7 个交易日",
+        "gear_order": 4,
+    },
+    "1d": {
+        "label": "日线",
+        "tencent_param": "day",
+        "tencent_type": "fqkline",
+        "sina_scale": "240",
+        "em_klt": "101",
+        "ttl_seconds": 300,
+        "expected_duration": "约 15~30 个交易日",
+        "gear_order": 5,
+    },
+    "1w": {
+        "label": "周线",
+        "tencent_param": "week",
+        "tencent_type": "fqkline",
+        "sina_scale": "1200",
+        "em_klt": "102",
+        "ttl_seconds": 300,
+        "expected_duration": "约 2~4 个月",
+        "gear_order": 6,
+    },
+}
+
+STATUS_LABELS: dict[str, str] = {
+    "BULLISH_CONFIRMED": "🟢底背离金叉确认（下坡车踩住刹车并拐头向上）",
+    "BULLISH_BREWING": "🟡底背离钝化孕育中（价格创新低但下跌动能减弱，等金叉确认）",
+    "BEARISH_CONFIRMED": "🔴顶背离死叉确认（上坡车油门衰减并拐头向下）",
+    "BEARISH_BREWING": "🟠顶背离钝化孕育中（价格创新高但上涨动能衰减，防冲高回落）",
+    "NEUTRAL_BULL": "⚪正常多头运行（暂无顶底背离）",
+    "NEUTRAL_BEAR": "⚪正常空头运行（暂无顶底背离）",
+    "UNAVAILABLE": "—（当前周期数据源暂未返回，不作强行推断）",
+}
+
+FIB_WINDOWS: tuple[int, ...] = (5, 8, 13, 21, 34, 55, 89)
+
+# 内存级 TTL 缓存：(symbol, period) -> (expire_monotonic, payload_dict)
+_KLINE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def clear_index_kline_cache() -> None:
+    """清理内存缓存（供单元测试或强制刷新使用）。"""
+    with _CACHE_LOCK:
+        _KLINE_CACHE.clear()
+
+
+def _safe_float(v: Any) -> float | None:
+    if v is None or v == "" or v == "—":
+        return None
+    try:
+        f = float(v)
+        if f != f:  # NaN
+            return None
+        return f
+    except (ValueError, TypeError):
+        return None
+
+
+def _format_bar_time(raw_time: str) -> str:
+    s = str(raw_time or "").strip()
+    if len(s) == 12 and s.isdigit():
+        return f"{s[0:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}"
+    return s
+
+
+def _fetch_tencent_kline(index_meta: dict[str, str], period: str, count: int = 250) -> dict[str, Any] | None:
+    """从腾讯财经 ifzq.gtimg.cn 获取真实指数分时/日周 K 线及实时点位快照。"""
+    pmeta = PERIOD_META[period]
+    vendor_sym = index_meta["vendor_symbol"]
+    t_param = pmeta["tencent_param"]
+    if pmeta["tencent_type"] == "mkline":
+        url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={vendor_sym},{t_param},,{count}"
+    else:
+        url = f"https://ifzq.gtimg.cn/appstock/app/fqkline/get?param={vendor_sym},{t_param},,,{count},"
+
+    resp = httpx.get(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Hunter-Index-MACD-Sentinel/1.0)"},
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    sym_block = (payload.get("data") or {}).get(vendor_sym)
+    if not isinstance(sym_block, dict):
+        return None
+
+    raw_bars = sym_block.get(t_param) or []
+    bars: list[dict[str, Any]] = []
+    for row in raw_bars:
+        if not isinstance(row, list) or len(row) < 6:
+            continue
+        t_str = _format_bar_time(str(row[0]))
+        o = _safe_float(row[1])
+        c = _safe_float(row[2])
+        h = _safe_float(row[3])
+        l = _safe_float(row[4])
+        vol = _safe_float(row[5])
+        if c is None or o is None or h is None or l is None or c <= 0:
+            continue
+        bars.append({
+            "time": t_str,
+            "open": round(o, 2),
+            "close": round(c, 2),
+            "high": round(h, 2),
+            "low": round(l, 2),
+            "volume": round(vol, 2) if vol is not None else None,
+        })
+
+    if len(bars) < 35:
+        return None
+
+    qt_arr = (sym_block.get("qt") or {}).get(vendor_sym) or []
+    quote_info: dict[str, Any] = {}
+    if isinstance(qt_arr, list) and len(qt_arr) >= 35:
+        quote_info = {
+            "latest_price": _safe_float(qt_arr[3]),
+            "prev_close": _safe_float(qt_arr[4]),
+            "open": _safe_float(qt_arr[5]),
+            "change": _safe_float(qt_arr[31]),
+            "change_pct": _safe_float(qt_arr[32]),
+            "high": _safe_float(qt_arr[33]),
+            "low": _safe_float(qt_arr[34]),
+            "quote_time": _format_bar_time(str(qt_arr[30])[:12]) if qt_arr[30] else bars[-1]["time"],
+        }
+
+    return {
+        "source": "Tencent (ifzq.gtimg.cn)",
+        "bars": bars,
+        "quote": quote_info,
+    }
+
+
+def _fetch_eastmoney_kline(index_meta: dict[str, str], period: str, count: int = 250) -> dict[str, Any] | None:
+    """备用源 1：东方财富 push2his.eastmoney.com 真实 K 线接口。"""
+    pmeta = PERIOD_META[period]
+    secid = index_meta["secid"]
+    klt = pmeta["em_klt"]
+    url = (
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
+        "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
+        f"&klt={klt}&fqt=1&end=20500101&lmt={count}"
+    )
+    resp = httpx.get(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Hunter-Index-MACD-Sentinel/1.0)"},
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    data = (resp.json() or {}).get("data") or {}
+    klines = data.get("klines") or []
+    bars: list[dict[str, Any]] = []
+    for line in klines:
+        parts = str(line).split(",")
+        if len(parts) < 6:
+            continue
+        o = _safe_float(parts[1])
+        c = _safe_float(parts[2])
+        h = _safe_float(parts[3])
+        l = _safe_float(parts[4])
+        vol = _safe_float(parts[5])
+        if c is None or o is None or h is None or l is None or c <= 0:
+            continue
+        bars.append({
+            "time": parts[0].strip(),
+            "open": round(o, 2),
+            "close": round(c, 2),
+            "high": round(h, 2),
+            "low": round(l, 2),
+            "volume": round(vol, 2) if vol is not None else None,
+        })
+    if len(bars) < 35:
+        return None
+    return {
+        "source": "EastMoney (push2his.eastmoney.com)",
+        "bars": bars,
+        "quote": {},
+    }
+
+
+def _fetch_sina_kline(index_meta: dict[str, str], period: str, count: int = 250) -> dict[str, Any] | None:
+    """备用源 2：新浪财经 CN_MarketDataService.getKLineData 接口。"""
+    pmeta = PERIOD_META[period]
+    vendor_sym = index_meta["vendor_symbol"]
+    scale = pmeta["sina_scale"]
+    url = (
+        "https://quotes.sina.cn/cn/api/jsonp_v2.php/var/CN_MarketDataService.getKLineData"
+        f"?symbol={vendor_sym}&scale={scale}&ma=no&datalen={count}"
+    )
+    resp = httpx.get(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Hunter-Index-MACD-Sentinel/1.0)"},
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    txt = resp.text.strip()
+    m = re.search(r"\((\[.*\])\)", txt, re.DOTALL)
+    if not m:
+        return None
+    arr = json.loads(m.group(1))
+    if not isinstance(arr, list):
+        return None
+    bars: list[dict[str, Any]] = []
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        o = _safe_float(item.get("open"))
+        c = _safe_float(item.get("close"))
+        h = _safe_float(item.get("high"))
+        l = _safe_float(item.get("low"))
+        vol = _safe_float(item.get("volume"))
+        if c is None or o is None or h is None or l is None or c <= 0:
+            continue
+        bars.append({
+            "time": str(item.get("day") or "").strip(),
+            "open": round(o, 2),
+            "close": round(c, 2),
+            "high": round(h, 2),
+            "low": round(l, 2),
+            "volume": round(vol, 2) if vol is not None else None,
+        })
+    if len(bars) < 35:
+        return None
+    return {
+        "source": "Sina Finance (quotes.sina.cn)",
+        "bars": bars,
+        "quote": {},
+    }
+
+
+def fetch_index_period_klines(code: str, period: str, count: int = 250) -> dict[str, Any] | None:
+    """带内存 TTL 缓存与三源主备自动切换的真实指数 K 线获取器。"""
+    idx_meta = resolve_core_index(code)
+    if not idx_meta or period not in PERIOD_META:
+        return None
+
+    std_code = idx_meta["code"]
+    cache_key = (std_code, period)
+    now_mono = time.monotonic()
+
+    with _CACHE_LOCK:
+        cached = _KLINE_CACHE.get(cache_key)
+        if cached and now_mono < cached[0]:
+            return cached[1]
+
+    fetchers = (_fetch_tencent_kline, _fetch_eastmoney_kline, _fetch_sina_kline)
+    result: dict[str, Any] | None = None
+    for fn in fetchers:
+        try:
+            res = fn(idx_meta, period, count=count)
+            if res and res.get("bars") and len(res["bars"]) >= 35:
+                result = res
+                break
+        except Exception as exc:
+            logger.debug("[index_macd] {} fetch {} {} failed: {}", fn.__name__, std_code, period, exc)
+
+    if result:
+        ttl = float(PERIOD_META[period]["ttl_seconds"])
+        with _CACHE_LOCK:
+            _KLINE_CACHE[cache_key] = (now_mono + ttl, result)
+    return result
+
+
+def compute_macd_series(closes: list[float], fast: int = 12, slow: int = 26, signal: int = 9) -> dict[str, list[float]]:
+    """纯 Python 精确计算 EMA12, EMA26, DIF, DEA, MACD_HIST = (DIF - DEA) * 2。"""
+    if not closes:
+        return {"ema12": [], "ema26": [], "dif": [], "dea": [], "macd_hist": []}
+
+    alpha_fast = 2.0 / (fast + 1.0)
+    alpha_slow = 2.0 / (slow + 1.0)
+    alpha_sig = 2.0 / (signal + 1.0)
+
+    ema12_list: list[float] = []
+    ema26_list: list[float] = []
+    dif_list: list[float] = []
+    dea_list: list[float] = []
+    hist_list: list[float] = []
+
+    ema12 = float(closes[0])
+    ema26 = float(closes[0])
+    dea = 0.0
+
+    for i, price in enumerate(closes):
+        p = float(price)
+        if i == 0:
+            ema12 = p
+            ema26 = p
+            dif = 0.0
+            dea = 0.0
+        else:
+            ema12 = p * alpha_fast + ema12 * (1.0 - alpha_fast)
+            ema26 = p * alpha_slow + ema26 * (1.0 - alpha_slow)
+            dif = ema12 - ema26
+            dea = dif * alpha_sig + dea * (1.0 - alpha_sig)
+        hist = (dif - dea) * 2.0
+        ema12_list.append(ema12)
+        ema26_list.append(ema26)
+        dif_list.append(dif)
+        dea_list.append(dea)
+        hist_list.append(hist)
+
+    return {
+        "ema12": ema12_list,
+        "ema26": ema26_list,
+        "dif": dif_list,
+        "dea": dea_list,
+        "macd_hist": hist_list,
+    }
+
+
+def _find_local_troughs(bars: list[dict[str, Any]], difs: list[float], hists: list[float], start_idx: int, end_idx: int) -> list[dict[str, Any]]:
+    """在 [start_idx, end_idx] 区间内寻找显著局部波谷点（含最右侧正在成型的波谷）。"""
+    troughs: list[dict[str, Any]] = []
+    n = len(bars)
+    for i in range(max(2, start_idx), min(n - 2, end_idx - 1)):
+        low_i = float(bars[i]["low"])
+        close_i = float(bars[i]["close"])
+        ref_i = min(low_i, close_i)
+        left_min = min(min(float(bars[j]["low"]), float(bars[j]["close"])) for j in range(max(0, i - 2), i))
+        right_min = min(min(float(bars[j]["low"]), float(bars[j]["close"])) for j in range(i + 1, min(n, i + 3)))
+        if ref_i <= left_min and ref_i <= right_min:
+            # 合并过近的相邻波谷（间隔 < 4 根 K 线保留更低者）
+            item = {
+                "idx": i,
+                "time": bars[i]["time"],
+                "price": round(close_i, 2),
+                "low": round(low_i, 2),
+                "ref_price": round(ref_i, 2),
+                "dif": round(difs[i], 4),
+                "hist": round(hists[i], 4),
+                "min_hist_near": round(min(hists[max(0, i - 2):min(n, i + 3)]), 4),
+            }
+            if troughs and (i - troughs[-1]["idx"]) < 4:
+                if item["ref_price"] <= troughs[-1]["ref_price"]:
+                    troughs[-1] = item
+            else:
+                troughs.append(item)
+
+    # 检查最近 3 根 K 线是否构成最新右侧低点 T2
+    tail_start = max(start_idx, n - 4)
+    tail_idx = min(range(tail_start, n), key=lambda k: min(float(bars[k]["low"]), float(bars[k]["close"])))
+    tail_low = min(float(bars[tail_idx]["low"]), float(bars[tail_idx]["close"]))
+    prev_window_min = min(
+        min(float(bars[k]["low"]), float(bars[k]["close"]))
+        for k in range(max(0, tail_idx - 3), tail_idx)
+    ) if tail_idx >= 1 else tail_low
+    if tail_low <= prev_window_min * 1.002:
+        tail_item = {
+            "idx": tail_idx,
+            "time": bars[tail_idx]["time"],
+            "price": round(float(bars[tail_idx]["close"]), 2),
+            "low": round(float(bars[tail_idx]["low"]), 2),
+            "ref_price": round(tail_low, 2),
+            "dif": round(difs[tail_idx], 4),
+            "hist": round(hists[tail_idx], 4),
+            "min_hist_near": round(min(hists[max(0, tail_idx - 2):n]), 4),
+        }
+        if not troughs or (tail_idx - troughs[-1]["idx"]) >= 4:
+            troughs.append(tail_item)
+        elif tail_item["ref_price"] <= troughs[-1]["ref_price"]:
+            troughs[-1] = tail_item
+
+    return troughs
+
+
+def _find_local_peaks(bars: list[dict[str, Any]], difs: list[float], hists: list[float], start_idx: int, end_idx: int) -> list[dict[str, Any]]:
+    """在 [start_idx, end_idx] 区间内寻找显著局部波峰点（含最右侧正在成型的波峰）。"""
+    peaks: list[dict[str, Any]] = []
+    n = len(bars)
+    for i in range(max(2, start_idx), min(n - 2, end_idx - 1)):
+        high_i = float(bars[i]["high"])
+        close_i = float(bars[i]["close"])
+        ref_i = max(high_i, close_i)
+        left_max = max(max(float(bars[j]["high"]), float(bars[j]["close"])) for j in range(max(0, i - 2), i))
+        right_max = max(max(float(bars[j]["high"]), float(bars[j]["close"])) for j in range(i + 1, min(n, i + 3)))
+        if ref_i >= left_max and ref_i >= right_max:
+            item = {
+                "idx": i,
+                "time": bars[i]["time"],
+                "price": round(close_i, 2),
+                "high": round(high_i, 2),
+                "ref_price": round(ref_i, 2),
+                "dif": round(difs[i], 4),
+                "hist": round(hists[i], 4),
+                "max_hist_near": round(max(hists[max(0, i - 2):min(n, i + 3)]), 4),
+            }
+            if peaks and (i - peaks[-1]["idx"]) < 4:
+                if item["ref_price"] >= peaks[-1]["ref_price"]:
+                    peaks[-1] = item
+            else:
+                peaks.append(item)
+
+    # 检查最近 3 根 K 线是否构成最新右侧高点 T2
+    tail_start = max(start_idx, n - 4)
+    tail_idx = max(range(tail_start, n), key=lambda k: max(float(bars[k]["high"]), float(bars[k]["close"])))
+    tail_high = max(float(bars[tail_idx]["high"]), float(bars[tail_idx]["close"]))
+    prev_window_max = max(
+        max(float(bars[k]["high"]), float(bars[k]["close"]))
+        for k in range(max(0, tail_idx - 3), tail_idx)
+    ) if tail_idx >= 1 else tail_high
+    if tail_high >= prev_window_max * 0.998:
+        tail_item = {
+            "idx": tail_idx,
+            "time": bars[tail_idx]["time"],
+            "price": round(float(bars[tail_idx]["close"]), 2),
+            "high": round(float(bars[tail_idx]["high"]), 2),
+            "ref_price": round(tail_high, 2),
+            "dif": round(difs[tail_idx], 4),
+            "hist": round(hists[tail_idx], 4),
+            "max_hist_near": round(max(hists[max(0, tail_idx - 2):n]), 4),
+        }
+        if not peaks or (tail_idx - peaks[-1]["idx"]) >= 4:
+            peaks.append(tail_item)
+        elif tail_item["ref_price"] >= peaks[-1]["ref_price"]:
+            peaks[-1] = tail_item
+
+    return peaks
+
+
+def _classify_cross_state(dif: float, dea: float, prev_dif: float, prev_dea: float) -> str:
+    crossed_up = prev_dif <= prev_dea and dif > dea
+    crossed_down = prev_dif >= prev_dea and dif < dea
+    if crossed_up:
+        return "水下金叉" if dif < 0 else "水上金叉"
+    if crossed_down:
+        return "高位死叉" if dif > 0 else "水下死叉"
+    if dif >= dea:
+        return "多头发散" if dif >= prev_dif else "多头收敛"
+    return "空头发散" if dif <= prev_dif else "空头收敛"
+
+
+def analyze_period_macd_divergence(bars: list[dict[str, Any]], period: str = "60m") -> dict[str, Any]:
+    """对单一周期的 K 线序列执行确定性 MACD 与顶底背离计算。"""
+    pmeta = PERIOD_META.get(period, PERIOD_META["60m"])
+    expected_duration = pmeta["expected_duration"]
+
+    if not bars or len(bars) < 35:
+        return {
+            "period": period,
+            "period_label": pmeta["label"],
+            "close": None,
+            "dif": None,
+            "dea": None,
+            "macd_hist": None,
+            "status": "UNAVAILABLE",
+            "status_label": STATUS_LABELS["UNAVAILABLE"],
+            "p1_price": None,
+            "p1_time": "—",
+            "p1_dif": None,
+            "p2_price": None,
+            "p2_time": "—",
+            "p2_dif": None,
+            "hist_shrink_pct": None,
+            "cross_state": "—",
+            "expected_duration": expected_duration,
+            "invalidation_price": None,
+            "bar_time": "—",
+        }
+
+    closes = [float(b["close"]) for b in bars]
+    macd_data = compute_macd_series(closes)
+    difs = macd_data["dif"]
+    deas = macd_data["dea"]
+    hists = macd_data["macd_hist"]
+
+    n = len(bars)
+    latest_close = round(closes[-1], 2)
+    latest_dif = round(difs[-1], 4)
+    latest_dea = round(deas[-1], 4)
+    latest_hist = round(hists[-1], 4)
+    prev_dif = difs[-2] if n >= 2 else difs[-1]
+    prev_dea = deas[-2] if n >= 2 else deas[-1]
+    prev_hist = hists[-2] if n >= 2 else hists[-1]
+
+    cross_state = _classify_cross_state(latest_dif, latest_dea, prev_dif, prev_dea)
+
+    lookback = min(90, n)
+    start_idx = n - lookback
+
+    troughs = _find_local_troughs(bars, difs, hists, start_idx, n)
+    peaks = _find_local_peaks(bars, difs, hists, start_idx, n)
+
+    # 检测底背离候选（T2 在最近 18 根 K 线内）
+    bull_candidate: dict[str, Any] | None = None
+    if len(troughs) >= 2:
+        for idx_t2 in range(len(troughs) - 1, 0, -1):
+            t2 = troughs[idx_t2]
+            if (n - 1 - t2["idx"]) > 18:
+                continue
+            for idx_t1 in range(idx_t2 - 1, -1, -1):
+                t1 = troughs[idx_t1]
+                gap = t2["idx"] - t1["idx"]
+                if gap < 5 or gap > 75:
+                    continue
+                # 价格重心创新低或双底持平（P2 <= P1 * 1.003），同时 DIF2 > DIF1
+                price_lower = (t2["ref_price"] <= t1["ref_price"] * 1.003) or (t2["price"] <= t1["price"] * 1.003)
+                dif_higher = t2["dif"] > t1["dif"]
+                hist_shrink_pct = None
+                if t1["min_hist_near"] < 0:
+                    shrink = (abs(t1["min_hist_near"]) - abs(t2["min_hist_near"])) / max(abs(t1["min_hist_near"]), 1e-6)
+                    hist_shrink_pct = round(shrink * 100.0, 1)
+                if price_lower and dif_higher:
+                    bull_candidate = {
+                        "t1": t1,
+                        "t2": t2,
+                        "hist_shrink_pct": hist_shrink_pct,
+                    }
+                    break
+            if bull_candidate:
+                break
+
+    # 检测顶背离候选（T2 在最近 18 根 K 线内）
+    bear_candidate: dict[str, Any] | None = None
+    if len(peaks) >= 2:
+        for idx_p2 in range(len(peaks) - 1, 0, -1):
+            p2 = peaks[idx_p2]
+            if (n - 1 - p2["idx"]) > 18:
+                continue
+            for idx_p1 in range(idx_p2 - 1, -1, -1):
+                p1 = peaks[idx_p1]
+                gap = p2["idx"] - p1["idx"]
+                if gap < 5 or gap > 75:
+                    continue
+                # 价格重心创新高或双顶持平（P2 >= P1 * 0.997），同时 DIF2 < DIF1
+                price_higher = (p2["ref_price"] >= p1["ref_price"] * 0.997) or (p2["price"] >= p1["price"] * 0.997)
+                dif_lower = p2["dif"] < p1["dif"]
+                hist_shrink_pct = None
+                if p1["max_hist_near"] > 0:
+                    shrink = (p1["max_hist_near"] - max(0.0, p2["max_hist_near"])) / max(p1["max_hist_near"], 1e-6)
+                    hist_shrink_pct = round(shrink * 100.0, 1)
+                if price_higher and dif_lower:
+                    bear_candidate = {
+                        "p1": p1,
+                        "p2": p2,
+                        "hist_shrink_pct": hist_shrink_pct,
+                    }
+                    break
+            if bear_candidate:
+                break
+
+    # 若同时存在候选，取离当前 K 线更近的极值结构
+    chosen_type: str | None = None
+    if bull_candidate and bear_candidate:
+        chosen_type = "BULL" if bull_candidate["t2"]["idx"] >= bear_candidate["p2"]["idx"] else "BEAR"
+    elif bull_candidate:
+        chosen_type = "BULL"
+    elif bear_candidate:
+        chosen_type = "BEAR"
+
+    status = "NEUTRAL_BULL" if latest_dif >= latest_dea else "NEUTRAL_BEAR"
+    p1_price: float | None = None
+    p1_time = "—"
+    p1_dif: float | None = None
+    p2_price: float | None = None
+    p2_time = "—"
+    p2_dif: float | None = None
+    hist_shrink_pct: float | None = None
+    invalidation_price: float | None = None
+
+    if chosen_type == "BULL" and bull_candidate:
+        t1 = bull_candidate["t1"]
+        t2 = bull_candidate["t2"]
+        p1_price, p1_time, p1_dif = t1["price"], t1["time"], round(t1["dif"], 3)
+        p2_price, p2_time, p2_dif = t2["price"], t2["time"], round(t2["dif"], 3)
+        hist_shrink_pct = bull_candidate["hist_shrink_pct"]
+        # 是否已出现红柱 / 金叉 / DIF 拐头向上
+        turned_up = (latest_hist > 0) or (latest_dif > latest_dea) or (latest_dif > prev_dif and latest_hist > prev_hist)
+        status = "BULLISH_CONFIRMED" if turned_up else "BULLISH_BREWING"
+        invalidation_price = round(min(t1["low"], t2["low"]) * 0.995, 2)
+    elif chosen_type == "BEAR" and bear_candidate:
+        p1 = bear_candidate["p1"]
+        p2 = bear_candidate["p2"]
+        p1_price, p1_time, p1_dif = p1["price"], p1["time"], round(p1["dif"], 3)
+        p2_price, p2_time, p2_dif = p2["price"], p2["time"], round(p2["dif"], 3)
+        hist_shrink_pct = bear_candidate["hist_shrink_pct"]
+        # 是否已出现死叉 / 绿柱 / DIF 拐头向下
+        turned_down = (latest_hist < 0) or (latest_dif < latest_dea) or (latest_dif < prev_dif and latest_hist < prev_hist)
+        status = "BEARISH_CONFIRMED" if turned_down else "BEARISH_BREWING"
+        invalidation_price = round(max(p1["high"], p2["high"]) * 1.005, 2)
+    else:
+        # 即使未触发背离，也填入最近两个显著同向波段极值供对比，并计算客观防守观察位
+        if latest_dif >= latest_dea and len(troughs) >= 2:
+            t1, t2 = troughs[-2], troughs[-1]
+            p1_price, p1_time, p1_dif = t1["price"], t1["time"], round(t1["dif"], 3)
+            p2_price, p2_time, p2_dif = t2["price"], t2["time"], round(t2["dif"], 3)
+            invalidation_price = round(t2["low"] * 0.995, 2)
+        elif len(peaks) >= 2:
+            p1, p2 = peaks[-2], peaks[-1]
+            p1_price, p1_time, p1_dif = p1["price"], p1["time"], round(p1["dif"], 3)
+            p2_price, p2_time, p2_dif = p2["price"], p2["time"], round(p2["dif"], 3)
+            invalidation_price = round(p2["high"] * 1.005, 2)
+        elif troughs:
+            invalidation_price = round(troughs[-1]["low"] * 0.995, 2)
+
+    return {
+        "period": period,
+        "period_label": pmeta["label"],
+        "close": latest_close,
+        "dif": round(latest_dif, 3),
+        "dea": round(latest_dea, 3),
+        "macd_hist": round(latest_hist, 3),
+        "status": status,
+        "status_label": STATUS_LABELS[status],
+        "p1_price": p1_price,
+        "p1_time": p1_time,
+        "p1_dif": p1_dif,
+        "p2_price": p2_price,
+        "p2_time": p2_time,
+        "p2_dif": p2_dif,
+        "hist_shrink_pct": hist_shrink_pct,
+        "cross_state": cross_state,
+        "expected_duration": expected_duration,
+        "invalidation_price": invalidation_price,
+        "bar_time": bars[-1]["time"],
+    }
+
+
+def compute_daily_confluence(daily_bars: list[dict[str, Any]], period_results: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """基于日线近 60~120 日真实数据计算三大共振验证维度：黄金分割空间锚点、斐波那契时间窗、量比与左右侧仓位上限。"""
+    if not daily_bars or len(daily_bars) < 20:
+        return {
+            "fibonacci_retracement": {
+                "swing_high": None,
+                "swing_high_date": "—",
+                "swing_low": None,
+                "swing_low_date": "—",
+                "fib_0382": None,
+                "fib_0500": None,
+                "fib_0618": None,
+                "nearest_level_name": "—",
+                "nearest_level_price": None,
+                "deviation_pct": None,
+                "space_verdict": "—（日线数据暂缺）",
+            },
+            "fibonacci_time_window": {
+                "anchor_type": "—",
+                "anchor_date": "—",
+                "anchor_price": None,
+                "bars_elapsed": None,
+                "nearest_fib_window": None,
+                "window_distance": None,
+                "hit_window": False,
+                "kline_pattern": "—",
+                "time_verdict": "—（日线数据暂缺）",
+            },
+            "volume_and_side": {
+                "latest_volume": None,
+                "avg5_volume": None,
+                "volume_ratio": None,
+                "trading_side": "—",
+                "position_cap": "—",
+                "action_guide": "—（量能数据暂缺）",
+            },
+        }
+
+    window = daily_bars[-90:] if len(daily_bars) >= 90 else daily_bars
+    n_win = len(window)
+    high_idx = max(range(n_win), key=lambda i: float(window[i]["high"]))
+    low_idx = min(range(n_win), key=lambda i: float(window[i]["low"]))
+
+    swing_high = round(float(window[high_idx]["high"]), 2)
+    swing_high_date = window[high_idx]["time"]
+    swing_low = round(float(window[low_idx]["low"]), 2)
+    swing_low_date = window[low_idx]["time"]
+    span = max(swing_high - swing_low, 0.01)
+
+    # 黄金分割回撤位（从波段高点向低点回撤 0.382 / 0.500 / 0.618）
+    fib_0382 = round(swing_high - span * 0.382, 2)
+    fib_0500 = round(swing_high - span * 0.500, 2)
+    fib_0618 = round(swing_high - span * 0.618, 2)
+
+    latest_close = float(window[-1]["close"])
+    levels = [
+        ("0.382黄金分割位", fib_0382),
+        ("0.500黄金分割位", fib_0500),
+        ("0.618黄金分割位", fib_0618),
+        ("前波段高点阻力位", swing_high),
+        ("前波段低点支撑位", swing_low),
+    ]
+    nearest_name, nearest_price = min(levels, key=lambda kv: abs(latest_close - kv[1]))
+    deviation_pct = round((latest_close - nearest_price) / max(nearest_price, 1e-6) * 100.0, 2)
+
+    if abs(deviation_pct) <= 1.2:
+        space_verdict = f"🟢空间共振到位（紧贴 {nearest_name} {nearest_price}，偏离仅 {deviation_pct:+.2f}%）"
+    elif abs(deviation_pct) <= 3.0:
+        space_verdict = f"🟡临近黄金分割关键区（距 {nearest_name} {nearest_price} 偏离 {deviation_pct:+.2f}%）"
+    else:
+        space_verdict = f"⚪处于波段区间运行（最近参考锚点 {nearest_name} {nearest_price}，偏离 {deviation_pct:+.2f}%）"
+
+    # 斐波那契变盘时间窗：以离当前更近的显著波段极值（或最近一次转折极值）为起点计算已运行交易日数
+    sub_win = window[-60:] if len(window) >= 60 else window
+    m_win = len(sub_win)
+    sub_high_idx = max(range(m_win), key=lambda i: float(sub_win[i]["high"]))
+    sub_low_idx = min(range(m_win), key=lambda i: float(sub_win[i]["low"]))
+
+    # 选择已完成一段趋势的极值锚点（若最新在冲高则看距前低运行天数；若在回调则看距前高运行天数）
+    if sub_high_idx < sub_low_idx and (m_win - 1 - sub_low_idx) >= 3:
+        anchor_idx = sub_low_idx
+        anchor_type = "近期波段低点"
+        anchor_price = round(float(sub_win[sub_low_idx]["low"]), 2)
+    elif sub_low_idx < sub_high_idx and (m_win - 1 - sub_high_idx) >= 3:
+        anchor_idx = sub_high_idx
+        anchor_type = "近期波段高点"
+        anchor_price = round(float(sub_win[sub_high_idx]["high"]), 2)
+    else:
+        # 若当前就是极值，则看前一个反向极值到当前的运行交易日数
+        if sub_high_idx >= sub_low_idx:
+            anchor_idx = sub_low_idx
+            anchor_type = "前波段起涨低点"
+            anchor_price = round(float(sub_win[sub_low_idx]["low"]), 2)
+        else:
+            anchor_idx = sub_high_idx
+            anchor_type = "前波段起跌高点"
+            anchor_price = round(float(sub_win[sub_high_idx]["high"]), 2)
+
+    anchor_date = sub_win[anchor_idx]["time"]
+    bars_elapsed = max(1, (m_win - 1) - anchor_idx)
+    nearest_fib = min(FIB_WINDOWS, key=lambda w: abs(bars_elapsed - w))
+    window_dist = bars_elapsed - nearest_fib
+    hit_window = abs(window_dist) <= 1
+
+    # K 线变盘形态识别
+    last_bar = window[-1]
+    o_p, c_p, h_p, l_p = float(last_bar["open"]), float(last_bar["close"]), float(last_bar["high"]), float(last_bar["low"])
+    body = abs(c_p - o_p)
+    full_range = max(h_p - l_p, 1e-6)
+    lower_shadow = min(o_p, c_p) - l_p
+    upper_shadow = h_p - max(o_p, c_p)
+
+    if body / full_range <= 0.18:
+        kline_pattern = "变盘十字星"
+    elif lower_shadow / full_range >= 0.55:
+        kline_pattern = "长下影探底针"
+    elif upper_shadow / full_range >= 0.55:
+        kline_pattern = "长上影避雷针"
+    elif c_p > o_p and (c_p - o_p) / max(o_p, 1e-6) >= 0.015:
+        kline_pattern = "实体突破大阳线"
+    elif c_p < o_p and (o_p - c_p) / max(o_p, 1e-6) >= 0.015:
+        kline_pattern = "实体下杀大阴线"
+    else:
+        kline_pattern = "常规震荡K线"
+
+    if hit_window:
+        time_verdict = f"🟢命中斐波那契第 {nearest_fib} 日变盘时间窗（距{anchor_type} {anchor_date} 已运行 {bars_elapsed} 个交易日，当前为{kline_pattern}）"
+    elif abs(window_dist) <= 2:
+        time_verdict = f"🟡临近斐波那契第 {nearest_fib} 日变盘窗（距{anchor_type} {anchor_date} 已运行 {bars_elapsed} 日，相差 {abs(window_dist)} 日）"
+    else:
+        time_verdict = f"⚪距{anchor_type}({anchor_date})已运行 {bars_elapsed} 个交易日（下一斐波那契变盘窗为第 {next((w for w in FIB_WINDOWS if w >= bars_elapsed), 89)} 日）"
+
+    # 成交量与左右侧定性
+    vols = [float(b["volume"]) for b in window[-6:] if b.get("volume") is not None and float(b["volume"]) > 0]
+    latest_vol = vols[-1] if vols else None
+    prev5_vols = vols[:-1] if len(vols) >= 2 else vols
+    avg5_vol = (sum(prev5_vols) / len(prev5_vols)) if prev5_vols else None
+    vol_ratio = round(latest_vol / avg5_vol, 2) if (latest_vol and avg5_vol and avg5_vol > 0) else None
+
+    statuses = [p.get("status") for p in period_results.values()]
+    has_bull_confirmed = "BULLISH_CONFIRMED" in statuses
+    has_bull_brewing = "BULLISH_BREWING" in statuses
+    has_bear_confirmed = "BEARISH_CONFIRMED" in statuses
+    has_bear_brewing = "BEARISH_BREWING" in statuses
+
+    if has_bear_confirmed or has_bear_brewing:
+        trading_side = "右侧防守 / 逢高减仓区" if has_bear_confirmed else "左侧筑顶观察 / 防追高区"
+        position_cap = "建议防守仓位 ≤ 30%~40%（顶背离触发，严禁追高）"
+        action_guide = "出现周期顶背离信号，上涨动能像上坡车踩空油门，建议逢高收缩战线、锁定利润，切勿在分时冲高时盲目追涨。"
+    elif has_bull_confirmed:
+        if vol_ratio is not None and vol_ratio >= 1.15:
+            trading_side = "右侧放量共振确认"
+            position_cap = "建议仓位上限 50%~70%（右侧金叉+量能放大确认）"
+            action_guide = f"底背离金叉已确认且量比达 {vol_ratio} 倍（突破近5日均量），市场形成右侧合力，可按对应齿轮有效期参与波段。"
+        else:
+            trading_side = "右侧初段确认（待补量）"
+            position_cap = "建议仓位上限 50%（底背离已金叉，等待进一步放量）"
+            action_guide = "底背离金叉结构已成型，但量能尚处于温和状态，宜分批稳健参与，紧盯大一级齿轮是否同步金叉。"
+    elif has_bull_brewing:
+        trading_side = "左侧磨底观察区（钝化未金叉）"
+        position_cap = "建议左侧试探仓位 ≤ 30%（严禁满仓徒手接飞刀）"
+        action_guide = "当前处于底背离钝化孕育期（下坡车开始踩刹车但尚未完全停稳），属左侧交易区，切忌重仓盲动，耐心等待 DIF 金叉 DEA 右侧信号。"
+    else:
+        if period_results.get("1d", {}).get("status") == "NEUTRAL_BULL":
+            if vol_ratio is not None and vol_ratio >= 1.2:
+                trading_side = "右侧多头放量顺势区"
+                position_cap = "建议顺势持仓 50%~70%（多头趋势正常运行）"
+                action_guide = f"日线与分时处于正常多头运行且量比达 {vol_ratio} 倍，暂无顶背离衰竭信号，可顺势持有并盯紧 15m/30m 小齿轮会否出现高位钝化。"
+            else:
+                trading_side = "常态多头震荡运行"
+                position_cap = "建议均衡仓位 40%~60%"
+                action_guide = "当前各周期处于常态多头运行，未出现明显顶底背离结构，保持逢回踩支撑观察、不追高的稳健节奏。"
+        else:
+            trading_side = "左侧弱势观望区"
+            position_cap = "建议防守仓位 ≤ 30%"
+            action_guide = "当前处于空头调整趋势且尚未出现小级别底背离止跌刹车信号，耐心等待 15m/30m 小齿轮率先出现底背离金叉。"
+
+    return {
+        "fibonacci_retracement": {
+            "swing_high": swing_high,
+            "swing_high_date": swing_high_date,
+            "swing_low": swing_low,
+            "swing_low_date": swing_low_date,
+            "fib_0382": fib_0382,
+            "fib_0500": fib_0500,
+            "fib_0618": fib_0618,
+            "nearest_level_name": nearest_name,
+            "nearest_level_price": nearest_price,
+            "deviation_pct": deviation_pct,
+            "space_verdict": space_verdict,
+        },
+        "fibonacci_time_window": {
+            "anchor_type": anchor_type,
+            "anchor_date": anchor_date,
+            "anchor_price": anchor_price,
+            "bars_elapsed": bars_elapsed,
+            "nearest_fib_window": nearest_fib,
+            "window_distance": window_dist,
+            "hit_window": hit_window,
+            "kline_pattern": kline_pattern,
+            "time_verdict": time_verdict,
+        },
+        "volume_and_side": {
+            "latest_volume": latest_vol,
+            "avg5_volume": round(avg5_vol, 2) if avg5_vol is not None else None,
+            "volume_ratio": vol_ratio,
+            "trading_side": trading_side,
+            "position_cap": position_cap,
+            "action_guide": action_guide,
+        },
+    }
+
+
+def summarize_gear_chain(period_results: dict[str, dict[str, Any]], ordered_periods: list[str]) -> dict[str, Any]:
+    """汇总 5m -> 15m -> 30m -> 60m -> 1d -> 1w 多周期齿轮咬合链结论、最高共振级别与总体预警等级。"""
+    bull_confirmed: list[str] = []
+    bull_brewing: list[str] = []
+    bear_confirmed: list[str] = []
+    bear_brewing: list[str] = []
+
+    for p in ordered_periods:
+        info = period_results.get(p) or {}
+        st = info.get("status")
+        if st == "BULLISH_CONFIRMED":
+            bull_confirmed.append(p)
+        elif st == "BULLISH_BREWING":
+            bull_brewing.append(p)
+        elif st == "BEARISH_CONFIRMED":
+            bear_confirmed.append(p)
+        elif st == "BEARISH_BREWING":
+            bear_brewing.append(p)
+
+    all_bull = bull_confirmed + bull_brewing
+    all_bear = bear_confirmed + bear_brewing
+
+    highest_period: str | None = None
+    direction = "NEUTRAL"
+    alert_level = "NORMAL"
+
+    if all_bull and (len(all_bull) >= len(all_bear)):
+        direction = "BULLISH"
+        highest_period = max(all_bull, key=lambda p: PERIOD_META[p]["gear_order"])
+        if len(bull_confirmed) >= 2 or any(p in ("60m", "1d", "1w") for p in bull_confirmed):
+            alert_level = "CRITICAL"
+        elif bull_confirmed or any(p in ("30m", "60m", "1d", "1w") for p in bull_brewing):
+            alert_level = "WARNING"
+        else:
+            alert_level = "WATCH"
+    elif all_bear:
+        direction = "BEARISH"
+        highest_period = max(all_bear, key=lambda p: PERIOD_META[p]["gear_order"])
+        if len(bear_confirmed) >= 2 or any(p in ("60m", "1d", "1w") for p in bear_confirmed):
+            alert_level = "CRITICAL"
+        elif bear_confirmed or any(p in ("30m", "60m", "1d", "1w") for p in bear_brewing):
+            alert_level = "WARNING"
+        else:
+            alert_level = "WATCH"
+
+    next_gear_map = {"5m": "15m", "15m": "30m", "30m": "60m", "60m": "1d", "1d": "1w", "1w": "月线大周期"}
+
+    if direction == "BULLISH" and highest_period:
+        p_labels = "/".join(PERIOD_META[p]["label"] for p in all_bull)
+        next_gear = next_gear_map.get(highest_period, "更大周期")
+        next_label = PERIOD_META[next_gear]["label"] if next_gear in PERIOD_META else next_gear
+        expected_dur = PERIOD_META[highest_period]["expected_duration"]
+        if bull_confirmed:
+            chain_text = f"{p_labels} 底背离共振确认（最高级别：{PERIOD_META[highest_period]['label']}，经验有效期{expected_dur}），小齿轮正在向 {next_label} 传导"
+        else:
+            chain_text = f"{p_labels} 底背离钝化孕育中（最高级别：{PERIOD_META[highest_period]['label']}），等待金叉确认向 {next_label} 咬合传导"
+    elif direction == "BEARISH" and highest_period:
+        p_labels = "/".join(PERIOD_META[p]["label"] for p in all_bear)
+        next_gear = next_gear_map.get(highest_period, "更大周期")
+        next_label = PERIOD_META[next_gear]["label"] if next_gear in PERIOD_META else next_gear
+        expected_dur = PERIOD_META[highest_period]["expected_duration"]
+        if bear_confirmed:
+            chain_text = f"{p_labels} 顶背离死叉确认（最高级别：{PERIOD_META[highest_period]['label']}，经验调整周期{expected_dur}），谨防向 {next_label} 级别扩散"
+        else:
+            chain_text = f"{p_labels} 顶背离钝化孕育中（最高级别：{PERIOD_META[highest_period]['label']}），动能衰减谨防死叉向 {next_label} 传导"
+    else:
+        bull_gears = [PERIOD_META[p]["label"] for p in ordered_periods if (period_results.get(p) or {}).get("status") == "NEUTRAL_BULL"]
+        if len(bull_gears) >= len(ordered_periods) // 2 + 1:
+            chain_text = f"多周期常态多头运行（{'/'.join(bull_gears)} 保持多头排列），暂无顶底背离共振"
+        else:
+            chain_text = "多周期常态震荡运行，暂无顶底背离齿轮共振信号"
+
+    return {
+        "gear_chain_summary": chain_text,
+        "direction": direction,
+        "highest_resonance_period": highest_period,
+        "highest_resonance_label": PERIOD_META[highest_period]["label"] if highest_period else "无背离",
+        "expected_duration": PERIOD_META[highest_period]["expected_duration"] if highest_period else "常态跟踪",
+        "alert_level": alert_level,
+        "bullish_confirmed_periods": bull_confirmed,
+        "bullish_brewing_periods": bull_brewing,
+        "bearish_confirmed_periods": bear_confirmed,
+        "bearish_brewing_periods": bear_brewing,
+    }
+
+
+def _scan_single_index(code: str, periods: list[str]) -> dict[str, Any]:
+    meta = resolve_core_index(code) or CORE_INDEX_META["000001.SH"]
+    std_code = meta["code"]
+    name = meta["name"]
+
+    # 确保始终拉取 1d 以计算黄金分割、斐波那契时间窗和量比
+    fetch_periods = list(dict.fromkeys(periods + (["1d"] if "1d" not in periods else [])))
+    raw_by_period: dict[str, dict[str, Any] | None] = {}
+    for p in fetch_periods:
+        raw_by_period[p] = fetch_index_period_klines(std_code, p, count=250)
+
+    period_results: dict[str, dict[str, Any]] = {}
+    sources_used: set[str] = set()
+    latest_quote: dict[str, Any] = {}
+
+    for p in periods:
+        fetched = raw_by_period.get(p)
+        if fetched and fetched.get("bars"):
+            sources_used.add(fetched.get("source") or "Tencent")
+            if not latest_quote and fetched.get("quote"):
+                latest_quote = fetched["quote"]
+            period_results[p] = analyze_period_macd_divergence(fetched["bars"], period=p)
+        else:
+            period_results[p] = analyze_period_macd_divergence([], period=p)
+
+    daily_fetched = raw_by_period.get("1d")
+    daily_bars = daily_fetched["bars"] if (daily_fetched and daily_fetched.get("bars")) else []
+    if daily_fetched and daily_fetched.get("source"):
+        sources_used.add(daily_fetched["source"])
+    if not latest_quote and daily_fetched and daily_fetched.get("quote"):
+        latest_quote = daily_fetched["quote"]
+
+    # 提取实时点位与涨跌幅（绝不伪造或填 0）
+    latest_price = latest_quote.get("latest_price")
+    change_pct = latest_quote.get("change_pct")
+    change_val = latest_quote.get("change")
+    quote_time = latest_quote.get("quote_time")
+
+    if latest_price is None and daily_bars:
+        latest_price = daily_bars[-1]["close"]
+        quote_time = daily_bars[-1]["time"]
+        if len(daily_bars) >= 2 and daily_bars[-2]["close"]:
+            prev_c = float(daily_bars[-2]["close"])
+            change_val = round(float(latest_price) - prev_c, 2)
+            change_pct = round((float(latest_price) - prev_c) / prev_c * 100.0, 2)
+
+    gear_summary = summarize_gear_chain(period_results, periods)
+    confluence = compute_daily_confluence(daily_bars, period_results)
+
+    return {
+        "code": std_code,
+        "name": name,
+        "vendor_symbol": meta["vendor_symbol"],
+        "latest_price": round(float(latest_price), 2) if latest_price is not None else None,
+        "change": round(float(change_val), 2) if change_val is not None else None,
+        "change_pct": round(float(change_pct), 2) if change_pct is not None else None,
+        "quote_time": quote_time or "—",
+        "data_source": " / ".join(sorted(sources_used)) if sources_used else "—",
+        "alert_level": gear_summary["alert_level"],
+        "direction": gear_summary["direction"],
+        "highest_resonance_period": gear_summary["highest_resonance_period"],
+        "highest_resonance_label": gear_summary["highest_resonance_label"],
+        "expected_duration": gear_summary["expected_duration"],
+        "gear_chain_summary": gear_summary["gear_chain_summary"],
+        "gear_detail": gear_summary,
+        "periods": period_results,
+        "confluence": confluence,
+    }
+
+
+def parse_indices_param(indices_param: str | list[str] | None) -> list[str]:
+    """解析 indices 参数：默认返回三大核心指数，传 all 返回全部六大指数。"""
+    if not indices_param:
+        return list(DEFAULT_THREE_INDICES)
+    if isinstance(indices_param, list):
+        tokens = [str(x).strip() for x in indices_param if str(x).strip()]
+    else:
+        raw = str(indices_param).strip()
+        if not raw:
+            return list(DEFAULT_THREE_INDICES)
+        if raw.lower() in ("all", "*", "six", "全部", "六大指数"):
+            return list(ALL_SIX_INDICES)
+        tokens = [t.strip() for t in re.split(r"[,，;；\s]+", raw) if t.strip()]
+
+    resolved: list[str] = []
+    for t in tokens:
+        if t.lower() in ("all", "*", "全部"):
+            for c in ALL_SIX_INDICES:
+                if c not in resolved:
+                    resolved.append(c)
+            continue
+        meta = resolve_core_index(t)
+        if meta and meta["code"] not in resolved:
+            resolved.append(meta["code"])
+
+    return resolved or list(DEFAULT_THREE_INDICES)
+
+
+def parse_periods_param(periods_param: str | list[str] | None) -> list[str]:
+    """解析 periods 参数：默认返回 5m,15m,30m,60m,1d,1w。"""
+    if not periods_param:
+        return list(SUPPORTED_PERIODS)
+    if isinstance(periods_param, list):
+        tokens = [str(x).strip().lower() for x in periods_param if str(x).strip()]
+    else:
+        raw = str(periods_param).strip().lower()
+        if not raw or raw in ("all", "*"):
+            return list(SUPPORTED_PERIODS)
+        tokens = [t.strip() for t in re.split(r"[,，;；\s]+", raw) if t.strip()]
+
+    alias_map = {
+        "5m": "5m", "m5": "5m", "5min": "5m", "5分钟": "5m",
+        "15m": "15m", "m15": "15m", "15min": "15m", "15分钟": "15m",
+        "30m": "30m", "m30": "30m", "30min": "30m", "30分钟": "30m",
+        "60m": "60m", "m60": "60m", "1h": "60m", "60min": "60m", "60分钟": "60m",
+        "1d": "1d", "day": "1d", "d": "1d", "daily": "1d", "日线": "1d",
+        "1w": "1w", "week": "1w", "w": "1w", "weekly": "1w", "周线": "1w",
+    }
+    resolved: list[str] = []
+    for t in tokens:
+        std_p = alias_map.get(t)
+        if std_p and std_p not in resolved:
+            resolved.append(std_p)
+    resolved.sort(key=lambda p: PERIOD_META[p]["gear_order"])
+    return resolved or list(SUPPORTED_PERIODS)
+
+
+def scan_index_macd_divergence(
+    indices: str | list[str] | None = None,
+    periods: str | list[str] | None = None,
+) -> dict[str, Any]:
+    """扫描指定大盘宽基指数的多周期 MACD 顶底背离、齿轮咬合链及三维时空共振真值。"""
+    target_indices = parse_indices_param(indices)
+    target_periods = parse_periods_param(periods)
+    now_cn = datetime.now(_CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(target_indices)))) as pool:
+        futures = [pool.submit(_scan_single_index, code, target_periods) for code in target_indices]
+        items = [fut.result() for fut in futures]
+
+    bull_indices = [it["name"] for it in items if it["direction"] == "BULLISH"]
+    bear_indices = [it["name"] for it in items if it["direction"] == "BEARISH"]
+
+    if len(bull_indices) >= 2:
+        resonance_score = f"多指数底背离同步共振（{'、'.join(bull_indices)} 同步触发）"
+    elif len(bear_indices) >= 2:
+        resonance_score = f"多指数顶背离同步警示（{'、'.join(bear_indices)} 同步触发）"
+    elif bull_indices or bear_indices:
+        active = bull_indices + bear_indices
+        resonance_score = f"局部指数先行背离（{'、'.join(active)} 触发，其余宽基指数分化）"
+    else:
+        resonance_score = "六大指数常态趋势运行（当前无多周期顶底背离共振）"
+
+    level_order = {"CRITICAL": 3, "WARNING": 2, "WATCH": 1, "NORMAL": 0}
+    highest_alert = max((it["alert_level"] for it in items), key=lambda lv: level_order.get(lv, 0), default="NORMAL")
+
+    return {
+        "ok": True,
+        "skill_id": "hunter_index_macd_divergence_alert",
+        "scan_time": now_cn,
+        "indices_queried": target_indices,
+        "periods_queried": target_periods,
+        "overall_alert_level": highest_alert,
+        "market_sync_summary": {
+            "bottom_divergence_indices": bull_indices,
+            "top_divergence_indices": bear_indices,
+            "multi_index_resonance_score": resonance_score,
+            "overall_alert_level": highest_alert,
+        },
+        "indices": items,
+    }
+
+
+def build_index_macd_alerts(include_watch: bool = True) -> dict[str, Any]:
+    """扫描全部 6 大核心大盘指数，构建前端 `/chat` 自动预警提示卡与三大核心指数实时哨兵状态胶囊。"""
+    full_scan = scan_index_macd_divergence(indices="all", periods=["5m", "15m", "30m", "60m", "1d", "1w"])
+    items = full_scan["indices"]
+    by_code = {it["code"]: it for it in items}
+
+    alerts: list[dict[str, Any]] = []
+    for it in items:
+        gd = it["gear_detail"]
+        active_periods = (
+            gd["bullish_confirmed_periods"]
+            + gd["bearish_confirmed_periods"]
+            + gd["bullish_brewing_periods"]
+            + gd["bearish_brewing_periods"]
+        )
+        has_divergence = len(active_periods) > 0
+        if not has_divergence and not include_watch:
+            continue
+
+        # 选出最具代表性的周期（优先背离最高周期，否则选 60m 或 1d）
+        focus_p = it["highest_resonance_period"] or ("60m" if "60m" in it["periods"] else "1d")
+        p_info = it["periods"].get(focus_p) or it["periods"].get("1d") or {}
+        fib = it["confluence"]["fibonacci_retracement"]
+        time_win = it["confluence"]["fibonacci_time_window"]
+        vol_side = it["confluence"]["volume_and_side"]
+
+        if has_divergence:
+            trig_labels = [PERIOD_META[p]["label"] for p in active_periods]
+            sig_type = "底背离" if it["direction"] == "BULLISH" else "顶背离"
+            title = f"【大盘背离哨兵 · {'/'.join(trig_labels)}{sig_type}触发】"
+            prompt_text = (
+                f"请调用大盘多周期 MACD 背离工具，深度拆解【{it['name']}({it['code']})】当前触发的 "
+                f"{'/'.join(trig_labels)} MACD {sig_type}信号（最新点位 {it['latest_price']}，"
+                f"{p_info.get('period_label', '')}极值 DIF: {p_info.get('p1_dif') if p_info.get('p1_dif') is not None else '—'} → {p_info.get('p2_dif') if p_info.get('p2_dif') is not None else p_info.get('dif')}，最新 DIF: {p_info.get('dif')}），"
+                f"并结合上证指数、创业板指、科创50的 15分钟/30分钟/60分钟/日线/周线齿轮咬合状态，"
+                f"告诉我这波信号能管几天、黄金分割支撑阻力位（0.382/0.5/0.618）及失效防守点位在哪？"
+            )
+        else:
+            title = f"【大盘多周期哨兵 · {it['name']}实时多周期雷达】"
+            prompt_text = (
+                f"帮我扫描当前上证指数、创业板指和科创50（重点拆解【{it['name']}({it['code']})】最新点位 {it['latest_price']}）"
+                f"的 15分钟/30分钟/60分钟/日线/周线 MACD 是否出现底背离或顶背离共振，并告诉我能管几天、黄金分割支撑阻力位在哪"
+            )
+
+        alerts.append({
+            "code": it["code"],
+            "name": it["name"],
+            "latest_price": it["latest_price"],
+            "change_pct": it["change_pct"],
+            "quote_time": it["quote_time"],
+            "triggered": has_divergence,
+            "alert_level": it["alert_level"],
+            "direction": it["direction"],
+            "title": title,
+            "triggered_periods": active_periods,
+            "triggered_period_labels": [PERIOD_META[p]["label"] for p in active_periods],
+            "focus_period": focus_p,
+            "focus_period_label": PERIOD_META.get(focus_p, {}).get("label", focus_p),
+            "status": p_info.get("status"),
+            "status_label": p_info.get("status_label"),
+            "dif": p_info.get("dif"),
+            "dea": p_info.get("dea"),
+            "macd_hist": p_info.get("macd_hist"),
+            "p1_price": p_info.get("p1_price"),
+            "p1_time": p_info.get("p1_time"),
+            "p1_dif": p_info.get("p1_dif"),
+            "p2_price": p_info.get("p2_price"),
+            "p2_time": p_info.get("p2_time"),
+            "p2_dif": p_info.get("p2_dif"),
+            "expected_duration": it["expected_duration"],
+            "invalidation_price": p_info.get("invalidation_price"),
+            "gear_chain_summary": it["gear_chain_summary"],
+            "fibonacci_key_level_name": fib.get("nearest_level_name"),
+            "fibonacci_key_level_price": fib.get("nearest_level_price"),
+            "fib_0382": fib.get("fib_0382"),
+            "fib_0500": fib.get("fib_0500"),
+            "fib_0618": fib.get("fib_0618"),
+            "time_window_verdict": time_win.get("time_verdict"),
+            "trading_side": vol_side.get("trading_side"),
+            "position_cap": vol_side.get("position_cap"),
+            "volume_ratio": vol_side.get("volume_ratio"),
+            "action_prompt": prompt_text,
+            "capsule_periods": {
+                cp: {
+                    "label": PERIOD_META[cp]["label"],
+                    "status": (it["periods"].get(cp) or {}).get("status", "UNAVAILABLE"),
+                    "status_label": (it["periods"].get(cp) or {}).get("status_label", "—"),
+                    "dif": (it["periods"].get(cp) or {}).get("dif"),
+                    "dea": (it["periods"].get(cp) or {}).get("dea"),
+                    "cross_state": (it["periods"].get(cp) or {}).get("cross_state", "—"),
+                }
+                for cp in ("15m", "30m", "60m", "1d")
+            },
+        })
+
+    # 排序：先排已触发背离的指数（按 CRITICAL > WARNING > WATCH），再排三大核心指数
+    level_rank = {"CRITICAL": 3, "WARNING": 2, "WATCH": 1, "NORMAL": 0}
+    core_rank = {"000001.SH": 3, "399006.SZ": 2, "000688.SH": 1}
+    alerts.sort(
+        key=lambda a: (
+            1 if a["triggered"] else 0,
+            level_rank.get(a["alert_level"], 0),
+            core_rank.get(a["code"], 0),
+        ),
+        reverse=True,
+    )
+
+    triggered_count = sum(1 for a in alerts if a["triggered"])
+
+    # 三大核心指数（上证指数 / 创业板指 / 科创50）的 15m / 30m / 60m / 1d 实时状态胶囊
+    core_capsules: list[dict[str, Any]] = []
+    for c_code in DEFAULT_THREE_INDICES:
+        it = by_code.get(c_code)
+        if not it:
+            continue
+        core_capsules.append({
+            "code": it["code"],
+            "name": it["name"],
+            "latest_price": it["latest_price"],
+            "change_pct": it["change_pct"],
+            "alert_level": it["alert_level"],
+            "direction": it["direction"],
+            "gear_chain_summary": it["gear_chain_summary"],
+            "expected_duration": it["expected_duration"],
+            "fib_0382": it["confluence"]["fibonacci_retracement"].get("fib_0382"),
+            "fib_0500": it["confluence"]["fibonacci_retracement"].get("fib_0500"),
+            "fib_0618": it["confluence"]["fibonacci_retracement"].get("fib_0618"),
+            "nearest_fib_name": it["confluence"]["fibonacci_retracement"].get("nearest_level_name"),
+            "nearest_fib_price": it["confluence"]["fibonacci_retracement"].get("nearest_level_price"),
+            "periods": {
+                cp: {
+                    "label": PERIOD_META[cp]["label"],
+                    "status": (it["periods"].get(cp) or {}).get("status", "UNAVAILABLE"),
+                    "status_label": (it["periods"].get(cp) or {}).get("status_label", "—"),
+                    "dif": (it["periods"].get(cp) or {}).get("dif"),
+                    "dea": (it["periods"].get(cp) or {}).get("dea"),
+                    "macd_hist": (it["periods"].get(cp) or {}).get("macd_hist"),
+                    "p1_dif": (it["periods"].get(cp) or {}).get("p1_dif"),
+                    "p2_dif": (it["periods"].get(cp) or {}).get("p2_dif"),
+                    "cross_state": (it["periods"].get(cp) or {}).get("cross_state", "—"),
+                    "expected_duration": (it["periods"].get(cp) or {}).get("expected_duration", "—"),
+                    "invalidation_price": (it["periods"].get(cp) or {}).get("invalidation_price"),
+                }
+                for cp in ("15m", "30m", "60m", "1d")
+            },
+        })
+
+    market_banner = {
+        "scan_time": full_scan["scan_time"],
+        "overall_alert_level": full_scan["overall_alert_level"],
+        "triggered_count": triggered_count,
+        "has_active_divergence": triggered_count > 0,
+        "resonance_summary": full_scan["market_sync_summary"]["multi_index_resonance_score"],
+        "bottom_divergence_indices": full_scan["market_sync_summary"]["bottom_divergence_indices"],
+        "top_divergence_indices": full_scan["market_sync_summary"]["top_divergence_indices"],
+        "default_deep_dive_prompt": (
+            alerts[0]["action_prompt"]
+            if alerts
+            else "帮我扫描当前上证指数、创业板指和科创50的 15分钟/30分钟/60分钟/日线 MACD 是否出现底背离或顶背离共振，并告诉我能管几天、黄金分割支撑阻力位在哪"
+        ),
+    }
+
+    return {
+        "ok": True,
+        "skill_id": "hunter_index_macd_divergence_alert",
+        "scan_time": full_scan["scan_time"],
+        "triggered_count": triggered_count,
+        "market_banner": market_banner,
+        "core_capsules": core_capsules,
+        "alerts": alerts,
+    }
+
+
+def format_truth_context_for_llm(indices: str | list[str] | None = "all") -> str:
+    """生成注入到聊天大模型上下文中的六大指数多周期 MACD 确定性真值表，严禁大模型心算或编造数字。"""
+    data = scan_index_macd_divergence(indices=indices, periods=["5m", "15m", "30m", "60m", "1d", "1w"])
+    lines = [
+        "【系统强制注入：六大核心大盘指数多周期 MACD 顶底背离与时空共振确定性真值表】",
+        f"- 扫描时间：{data['scan_time']}（数据源：真实公开行情 K 线确定性计算）",
+        f"- 全市场同步诊断：{data['market_sync_summary']['multi_index_resonance_score']}",
+        "- 铁律：以下所有指数点位、涨跌幅、DIF/DEA/MACD柱、波峰波谷 P1/P2、黄金分割位、斐波那契时间窗与量比均为 Python 真实算出。你必须 100% 原样引用以下数字，严禁心算或编造任何数字！若某字段为 None 或 —，必须如实输出 —！",
+        "",
+    ]
+    for it in data["indices"]:
+        fib = it["confluence"]["fibonacci_retracement"]
+        tw = it["confluence"]["fibonacci_time_window"]
+        vs = it["confluence"]["volume_and_side"]
+        lines.append(
+            f"### {it['name']} ({it['code']}) | 最新点位: {it['latest_price']} ({it['change_pct']}%) | 预警等级: {it['alert_level']} | 齿轮诊断: {it['gear_chain_summary']}"
+        )
+        lines.append(
+            f"- 黄金分割空间(近90日高点 {fib['swing_high']} / 低点 {fib['swing_low']}): 0.382位={fib['fib_0382']}, 0.500位={fib['fib_0500']}, 0.618位={fib['fib_0618']} | {fib['space_verdict']}"
+        )
+        lines.append(f"- 斐波那契时间窗: {tw['time_verdict']}")
+        lines.append(f"- 量能与左右侧: 日线量比={vs['volume_ratio']} | 定性={vs['trading_side']} | {vs['position_cap']}")
+        for p_key in ("5m", "15m", "30m", "60m", "1d", "1w"):
+            p = it["periods"].get(p_key) or {}
+            lines.append(
+                f"  * [{p.get('period_label', p_key)}] 状态={p.get('status_label')} ({p.get('status')}) | "
+                f"close={p.get('close')}, DIF={p.get('dif')}, DEA={p.get('dea')}, MACD柱={p.get('macd_hist')} | "
+                f"交叉={p.get('cross_state')} | P1({p.get('p1_time')}): 点位={p.get('p1_price')}, DIF={p.get('p1_dif')} -> "
+                f"P2({p.get('p2_time')}): 点位={p.get('p2_price')}, DIF={p.get('p2_dif')} | "
+                f"有效期={p.get('expected_duration')} | 失效防守位={p.get('invalidation_price')}"
+            )
+        lines.append("")
+    return "\n".join(lines)

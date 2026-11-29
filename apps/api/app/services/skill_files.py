@@ -29,7 +29,21 @@ from typing import Any
 
 from loguru import logger
 
-SKILLS_DIR = Path(os.getenv("HUNTER_SKILLS_DIR", "/opt/hunter-skills"))
+def _resolve_default_skills_dir() -> Path:
+    env_dir = os.getenv("HUNTER_SKILLS_DIR")
+    if env_dir:
+        return Path(env_dir)
+    opt_dir = Path("/opt/hunter-skills")
+    if opt_dir.is_dir() and any(opt_dir.glob("*/SKILL.md")):
+        return opt_dir
+    for p in Path(__file__).resolve().parents:
+        cand = p / "skills"
+        if cand.is_dir() and any(cand.glob("*/SKILL.md")):
+            return cand
+    return opt_dir
+
+
+SKILLS_DIR = _resolve_default_skills_dir()
 USER_SKILLS_DIR = Path(os.getenv("HUNTER_USER_SKILLS_DIR", "/opt/hunter-user-skills"))
 
 # 分类展示顺序 · 前端 SkillManager 按此分组

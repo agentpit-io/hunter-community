@@ -116,21 +116,142 @@ def register_stocks(stocks: list[dict]):
     _dynamic_map.update({s["code"]: s for s in stocks})
 
 
+# 六大核心大盘宽基指数白名单映射（解决 000001.SH 被误判为 000001.SZ 平安银行、399006.SZ 返回 None 的大盘指数盲区）
+CORE_INDEX_META: dict[str, dict[str, str]] = {
+    "000001.SH": {
+        "code": "000001.SH",
+        "name": "上证指数",
+        "vendor_symbol": "sh000001",
+        "secid": "1.000001",
+        "exchange": "SH",
+    },
+    "399006.SZ": {
+        "code": "399006.SZ",
+        "name": "创业板指",
+        "vendor_symbol": "sz399006",
+        "secid": "0.399006",
+        "exchange": "SZ",
+    },
+    "000688.SH": {
+        "code": "000688.SH",
+        "name": "科创50",
+        "vendor_symbol": "sh000688",
+        "secid": "1.000688",
+        "exchange": "SH",
+    },
+    "399001.SZ": {
+        "code": "399001.SZ",
+        "name": "深证成指",
+        "vendor_symbol": "sz399001",
+        "secid": "0.399001",
+        "exchange": "SZ",
+    },
+    "000300.SH": {
+        "code": "000300.SH",
+        "name": "沪深300",
+        "vendor_symbol": "sh000300",
+        "secid": "1.000300",
+        "exchange": "SH",
+    },
+    "000905.SH": {
+        "code": "000905.SH",
+        "name": "中证500",
+        "vendor_symbol": "sh000905",
+        "secid": "1.000905",
+        "exchange": "SH",
+    },
+}
+
+# 支持代码、带后缀代码、sh/sz前缀、东财secid、中文名称直通（注意裸 "000001" 保持兼容深市个股平安银行 000001.SZ）
+CORE_INDEX_WHITELIST: dict[str, str] = {
+    # 上证指数
+    "000001.SH": "000001.SH",
+    "SH000001": "000001.SH",
+    "1.000001": "000001.SH",
+    "上证指数": "000001.SH",
+    "上证综指": "000001.SH",
+    "上证": "000001.SH",
+    "沪指": "000001.SH",
+    "大盘": "000001.SH",
+    # 创业板指
+    "399006.SZ": "399006.SZ",
+    "SZ399006": "399006.SZ",
+    "399006": "399006.SZ",
+    "0.399006": "399006.SZ",
+    "创业板指": "399006.SZ",
+    "创业板": "399006.SZ",
+    # 科创50
+    "000688.SH": "000688.SH",
+    "SH000688": "000688.SH",
+    "000688": "000688.SH",
+    "1.000688": "000688.SH",
+    "科创50": "000688.SH",
+    # 深证成指
+    "399001.SZ": "399001.SZ",
+    "SZ399001": "399001.SZ",
+    "399001": "399001.SZ",
+    "0.399001": "399001.SZ",
+    "深证成指": "399001.SZ",
+    "深成指": "399001.SZ",
+    # 沪深300
+    "000300.SH": "000300.SH",
+    "SH000300": "000300.SH",
+    "000300": "000300.SH",
+    "1.000300": "000300.SH",
+    "沪深300": "000300.SH",
+    # 中证500
+    "000905.SH": "000905.SH",
+    "SH000905": "000905.SH",
+    "000905": "000905.SH",
+    "1.000905": "000905.SH",
+    "中证500": "000905.SH",
+}
+
+
+def resolve_core_index(raw: str | None) -> dict[str, str] | None:
+    """若输入命中六大核心大盘宽基指数白名单，返回其标准元数据字典；否则返回 None。"""
+    if not raw:
+        return None
+    token = str(raw).strip()
+    std_code = CORE_INDEX_WHITELIST.get(token) or CORE_INDEX_WHITELIST.get(token.upper())
+    if std_code:
+        return CORE_INDEX_META.get(std_code)
+    return None
+
+
 def _a_prefix_exchange(bare: str) -> str | None:
-    """A 股/ETF/可转债标准前缀 → 权威交易所（可覆盖 watchlist 里的脏数据）。"""
+    """A 股/ETF/可转债/深市指数标准前缀 → 权威交易所（可覆盖 watchlist 里的脏数据）。"""
     if bare.startswith(("60", "68", "11", "51", "52")): return "SH"
-    if bare.startswith(("00", "30")):                    return "SZ"
+    if bare.startswith(("00", "30", "39")):             return "SZ"
     if bare.startswith(("43", "83", "87", "88")):        return "BJ"
     return None
 
 
 def to_symbol(code: str) -> str | None:
     """hermes code → finance-data symbol。
+    六大核心大盘宽基指数（CORE_INDEX_WHITELIST）最高优先级直通；
     A 股/ETF/可转债按代码前缀权威推断（覆盖 watchlist 中的脏数据）。
     港股/美股/公募走 watchlist / STOCK_MAP。
     """
-    bare = code.split(".")[0]
-    suffix = code.split(".")[1] if "." in code else None
+    if not code:
+        return None
+    raw = str(code).strip()
+    # ── 六大核心大盘宽基指数白名单最高优先级直通 ──
+    idx_std = CORE_INDEX_WHITELIST.get(raw) or CORE_INDEX_WHITELIST.get(raw.upper())
+    if idx_std:
+        return idx_std
+
+    bare = raw.split(".")[0]
+    suffix = raw.split(".")[1].upper() if "." in raw else None
+    if bare.upper().startswith(("SH", "SZ")) and len(bare) == 8 and bare[2:].isdigit():
+        ex = bare[:2].upper()
+        digits = bare[2:]
+        cand = f"{digits}.{ex}"
+        if cand in CORE_INDEX_META:
+            return cand
+        bare = digits
+        suffix = ex
+
     s = STOCK_MAP.get(bare) or _dynamic_map.get(bare)
 
     # ── 港股/美股先判,**必须排在 A 股前缀 override 之前** ──────────

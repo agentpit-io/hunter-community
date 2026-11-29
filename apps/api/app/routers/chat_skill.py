@@ -64,6 +64,21 @@ MAX_TPL_LEN = 500        # 模板长度上限
 #
 # 加载器见 app/services/skill_files.py · 生成脚本见 scripts/migrate_skills_to_files.py
 SKILL_PRESET_META: dict[str, dict] = {
+    "hunter_index_macd_divergence_alert": {
+        "key": "hunter_index_macd_divergence_alert",
+        "name": "大盘多周期MACD背离哨兵",
+        "display_name": "大盘多周期MACD背离哨兵",
+        "icon": "📈",
+        "category": "快速判断",
+        "brand": "实战专家 × HunterCode 智能体投研共创实验室",
+        "source_url": "https://hunter.agentpit.io",
+        "tags": ["大盘抄底逃顶", "分时与日周共振", "MACD顶底背离", "黄金分割空间", "大白话预警"],
+        "summary": "穿透上证/创业板/科创50等六大指数的 5m→15m→30m→60m→日→周全周期 MACD，自动捕捉顶底背离齿轮咬合拐点、反弹能管几天及 0.382/0.5/0.618 空间目标。",
+        "hint": "大盘抄底逃顶 · 5m→15m→30m→60m→日→周全周期MACD共振 · 顶底背离齿轮咬合 · 黄金分割空间目标",
+        "long_desc": "穿透上证/创业板/科创50等六大指数的 5m→15m→30m→60m→日→周全周期 MACD，自动捕捉顶底背离齿轮咬合拐点、反弹能管几天及 0.382/0.5/0.618 空间目标。",
+        "sample_prompt": "帮我扫描当前上证指数、创业板指和科创50的 15分钟/30分钟/60分钟/日线 MACD 是否出现底背离或顶背离共振，并告诉我能管几天、黄金分割支撑阻力位在哪",
+        "prompt_tpl": "帮我扫描当前上证指数、创业板指和科创50的 15分钟/30分钟/60分钟/日线 MACD 是否出现底背离或顶背离共振，并告诉我能管几天、黄金分割支撑阻力位在哪",
+    },
     "hunter_start_company_equity_essence": {
         "key": "hunter_start_company_equity_essence",
         "icon": "🏭",
@@ -91,13 +106,38 @@ SKILL_PRESET_META: dict[str, dict] = {
 
 def _builtins() -> list[dict]:
     items = skill_files.load_all()
+    seen_keys = set()
     for it in items:
+        seen_keys.add(it["key"])
         preset = SKILL_PRESET_META.get(it["key"])
         if preset:
             for k, v in preset.items():
                 if v and not it.get(k):
                     it[k] = v
-            it["name"] = preset.get("name", it.get("name"))
+            it["name"] = preset.get("name") or preset.get("display_name") or it.get("name")
+            if not it.get("prompt_tpl") and preset.get("sample_prompt"):
+                it["prompt_tpl"] = preset["sample_prompt"]
+            if not it.get("hint") and preset.get("summary"):
+                it["hint"] = preset["summary"]
+            if not it.get("long_desc") and preset.get("summary"):
+                it["long_desc"] = preset["summary"]
+    for key, preset in SKILL_PRESET_META.items():
+        if key not in seen_keys:
+            items.append({
+                "key": key,
+                "builtin": True,
+                "icon": preset.get("icon", "📈"),
+                "name": preset.get("name") or preset.get("display_name") or key,
+                "display_name": preset.get("display_name") or preset.get("name") or key,
+                "brand": preset.get("brand", ""),
+                "source_url": preset.get("source_url", "https://hunter.agentpit.io"),
+                "category": preset.get("category", "快速判断"),
+                "prompt_tpl": preset.get("prompt_tpl") or preset.get("sample_prompt") or "",
+                "hint": preset.get("hint") or preset.get("summary") or "",
+                "long_desc": preset.get("long_desc") or preset.get("summary") or "",
+                "playbook": preset.get("long_desc") or preset.get("summary") or "",
+                "tags": preset.get("tags", []),
+            })
     return items
 
 

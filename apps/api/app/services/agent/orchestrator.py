@@ -690,10 +690,21 @@ class ChatOrchestrator:
 
     # ────── 辅助 ──────
     def _enrich_query(self, q: str) -> str:
+        out = q
         if self.stock_code:
             ctx = f"【当前研究】{self.stock_name or self.stock_code}（{self.stock_code}）"
-            return f"{ctx}\n\n{q}"
-        return q
+            out = f"{ctx}\n\n{q}"
+        # 当用户调用 hunter_index_macd_divergence_alert 或询问大盘多周期 MACD 顶底背离时，自动注入确定性真值表
+        if any(k in (q or "") for k in ("MACD", "macd", "背离", "齿轮咬合", "多周期", "黄金分割")) and any(
+            idx_k in (q or "") for idx_k in ("大盘", "指数", "上证", "沪指", "创业板", "科创50", "深证成指", "深成指", "沪深300", "中证500")
+        ):
+            try:
+                from app.services.index_macd_divergence import format_truth_context_for_llm
+                truth_block = format_truth_context_for_llm("all")
+                out = f"{out}\n\n{truth_block}"
+            except Exception as e:
+                logger.warning("[orch] 注入大盘多周期MACD真值表失败: {}", e)
+        return out
 
     def _emit(self, name: str, data: dict) -> SSEEvent:
         # 生产 SSE 前做一次 schema 校验（失败时降级为 warning，不阻塞流）

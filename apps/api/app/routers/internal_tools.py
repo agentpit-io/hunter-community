@@ -572,3 +572,33 @@ def _api_files_search(body: FileSearchIn, request: Request):
     uid = _auth_or_jwt(request, body.user_id or body._hermes_user_id)
     return search_in_uploaded_file(uid, body.file_id, body.keyword, body.limit)
 
+
+# ─────────────────────────────────────────────────────────────────────
+# 大盘指数多周期与分时 MACD 顶底背离共振哨兵 · 内部 MCP 工具桥接端点
+# ─────────────────────────────────────────────────────────────────────
+
+class IndexMacdScanIn(BaseModel):
+    indices: str | list[str] | None = "all"
+    periods: str | list[str] | None = "5m,15m,30m,60m,1d,1w"
+
+
+@router.post("/market/index_macd_divergence_scan")
+@router.get("/market/index_macd_divergence_scan")
+def _api_internal_index_macd_scan(
+    request: Request,
+    body: IndexMacdScanIn | None = None,
+    indices: str | None = None,
+    periods: str | None = None,
+):
+    from app.services.index_macd_divergence import (
+        format_truth_context_for_llm,
+        scan_index_macd_divergence,
+    )
+
+    q_indices = (body.indices if body and body.indices is not None else indices) or "all"
+    q_periods = (body.periods if body and body.periods is not None else periods) or "5m,15m,30m,60m,1d,1w"
+    scan_res = scan_index_macd_divergence(q_indices, q_periods)
+    scan_res["truth_context"] = format_truth_context_for_llm(q_indices)
+    return scan_res
+
+
