@@ -1212,7 +1212,7 @@ def build_shatao_202611_case_payload() -> Dict[str, Any]:
 
     return {
         "case_id": "shatao_202611",
-        "brand_title": "猎鹿人OS / 依瓦OS",
+        "brand_title": "实战专家交易观点全记录 · 每日报告总结",
         "expert_name": "沙涛",
         "year": "2026",
         "month": "11",
@@ -1688,7 +1688,7 @@ def render_expert_trading_record_html(payload: Optional[Dict[str, Any]] = None) 
 </head>
 <body>
   <!-- 顶部眉标与大标题区 -->
-  <div class="eyebrow">{html.escape(brand_title)} · 交易观点全记录</div>
+  <div class="eyebrow">{html.escape(brand_title)}</div>
   <h1 class="report-title">{html.escape(expert_name)} · {html.escape(year)} 年 {html.escape(month)} 月大盘分析全记录</h1>
   <div class="report-subtitle">技术面体系 ｜ 预测台账 ｜ 实盘操作链 ｜ 原图 {html.escape(kpi["chart_count"])} 张</div>
   <div class="report-meta">
@@ -1813,7 +1813,7 @@ def render_expert_trading_record_html(payload: Optional[Dict[str, Any]] = None) 
 
   <!-- 页脚状态栏 -->
   <div class="report-footer">
-    <div>{html.escape(brand_title)} · 交易观点全记录 &nbsp;|&nbsp; {html.escape(expert_name)} {html.escape(year)} 年 {html.escape(month)} 月 &nbsp;|&nbsp; {html.escape(kpi["trading_days"])} 个交易日 · {html.escape(kpi["msg_count"])} 条发言 · {html.escape(kpi["chart_count"])} 张原图</div>
+    <div>{html.escape(brand_title)} &nbsp;|&nbsp; {html.escape(expert_name)} {html.escape(year)} 年 {html.escape(month)} 月 &nbsp;|&nbsp; {html.escape(kpi["trading_days"])} 个交易日 · {html.escape(kpi["msg_count"])} 条发言 · {html.escape(kpi["chart_count"])} 张原图</div>
     <div>技术面 · 预测 · 实盘（含 11/26 期权买套 → 11/27 上午加仓 → 下午三倍）&nbsp;|&nbsp; 编制 {html.escape(compile_date)} &nbsp;|&nbsp; 存档 G:\\微信群日报\\{html.escape(expert_name)}</div>
   </div>
 </body>

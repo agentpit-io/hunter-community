@@ -1,6 +1,6 @@
 ---
 name: hunter_expert_trading_record_exporter
-description: 当用户要求将某位实战专家、群友或分析师在一段时间（如整月/整周）的微信群聊发言、画图截图、技术面观点、时间窗预测与实盘操作整理导出为专业研报级 PDF 或 HTML 复盘全记录时触发（例如“帮我把沙涛11月在群里的大盘分析整理成PDF和HTML”、“生成实战专家交易观点全记录研报”）。严格按照《大盘分析全记录（技术面·预测·实盘）》九大标准章节与中国红·琥珀暖调视觉规范，通过 Python 模板算真值（241个1分钟分时点位、区间最大回撤、期权收益倍数、预测胜率统计）+ 大模型归纳原话摘要 + 正则回读校验 + Playwright 打印 A4 PDF（594.96pt×841.92pt，页边距40pt）。
+description: 当用户要求对实战专家、分析师或群友的每日报告总结、画图截图、技术面观点、时间窗预测与实盘操作整理导出为专业研报级 PDF 或 HTML 复盘全记录时触发（例如“帮我把沙涛11月的大盘分析每日报告总结整理成PDF和HTML”、“生成实战专家交易观点全记录研报”）。严格按照《大盘分析全记录（技术面·预测·实盘）》九大标准章节与中国红·琥珀暖调视觉规范，通过 Python 模板算真值（241个1分钟分时点位、区间最大回撤、期权收益倍数、预测胜率统计）+ 大模型归纳原话摘要 + 正则回读校验 + Playwright 打印 A4 PDF（594.96pt×841.92pt，页边距40pt）。
 version: 1.0.0
 author: Hunter Research Team
 license: Apache-2.0
@@ -16,8 +16,8 @@ hunter:
   display_name: "实战专家交易观点与大盘复盘全记录导出"
   icon: "📕"
   category: "深度复盘导出"
-  brand: "猎鹿人OS / 依瓦OS · 交易观点全记录"
-  prompt_tpl: "请调用实战专家交易观点全记录导出工具，将{专家/群友名称}在{年份月份，如2026年11月}的群聊发言与原图，对照同期大盘真实日K线与关键变盘日241个1分钟分时真值，按九大标准章节生成中国红暖调专业研报级 HTML 与 A4 PDF 文件。"
+  brand: "实战专家交易观点全记录 · 每日报告总结"
+  prompt_tpl: "请调用实战专家交易观点全记录导出工具，对每日报告总结，对照同期大盘真实日K线与关键变盘日241个1分钟分时真值，按九大标准章节生成中国红暖调专业研报级 HTML 与 A4 PDF 文件。"
   needs_tools:
     - broker_market_get_kline
     - broker_market_get_quote
@@ -83,7 +83,7 @@ hunter:
 
 ### Step 3：组装九大标准章节内容（严格 1:1 复刻章节结构）
 按以下固定顺序组装完整报告内容（缺一不可）：
-* **模块 0（页眉与总览区）**：顶部眉标（`猎鹿人OS / 依瓦OS · 交易观点全记录`）+ 主标题 + 副标题标签栏 + 来源元信息栏 + 顶部 6 宫格核心战绩 KPI 卡片（5+1 布局）+ 本文档的三条主线导读框（① 技术面、② 预测、③ 实盘）。
+* **模块 0（页眉与总览区）**：顶部眉标（`实战专家交易观点全记录 · 每日报告总结`）+ 主标题 + 副标题标签栏 + 来源元信息栏 + 顶部 6 宫格核心战绩 KPI 卡片（5+1 布局）+ 本文档的三条主线导读框（① 技术面、② 预测、③ 实盘）。
 * **一、本月关键节点总览（一张表看完整月）**：4 列表格（`日期` | `他的判断（原话摘要）` | `对应操作` | `事后结果`），将本月最准的顶点/底点行设为 `#f0f7f2` 绿底高亮。
 * **二、技术分析体系（四件套 + 两条纪律，全部原话）**：
   * `2.1 第一件：见底双条件`（时间窗口到期 + 空间到位同时满足）
@@ -122,7 +122,7 @@ hunter:
 </head>
 <body>
   <!-- 顶部眉标与大标题区 -->
-  <div class="eyebrow">{{ brand_title }} · 交易观点全记录</div>
+  <div class="eyebrow">{{ brand_title }}</div>
   <h1 class="report-title">{{ expert_name }} · {{ year }} 年 {{ month }} 月大盘分析全记录</h1>
   <div class="report-subtitle">技术面体系 ｜ 预测台账 ｜ 实盘操作链 ｜ 原图 {{ chart_count }} 张</div>
   <div class="report-meta">
@@ -248,7 +248,7 @@ hunter:
 
   <!-- 页脚状态栏 -->
   <div class="report-footer">
-    <div>{{ brand_title }} · 交易观点全记录 &nbsp;|&nbsp; {{ expert_name }} {{ year }} 年 {{ month }} 月 &nbsp;|&nbsp; {{ trading_days }} 个交易日 · {{ msg_count }} 条发言 · {{ chart_count }} 张原图</div>
+    <div>{{ brand_title }} &nbsp;|&nbsp; {{ expert_name }} {{ year }} 年 {{ month }} 月 &nbsp;|&nbsp; {{ trading_days }} 个交易日 · {{ msg_count }} 条发言 · {{ chart_count }} 张原图</div>
     <div>技术面 · 预测 · 实盘（{{ footer_highlight_chain }}）&nbsp;|&nbsp; 编制 {{ compile_date }}</div>
   </div>
 </body>

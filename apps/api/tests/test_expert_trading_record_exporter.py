@@ -83,6 +83,10 @@ def test_html_and_regex_auditor():
     html_str, truth = render_expert_trading_record_html()
     assert truth["truth_audit_passed"] is True
     assert truth["unauthorized_numbers"] == []
+    legacy_b1 = "猎鹿人" + "OS"
+    legacy_b2 = "依瓦" + "OS"
+    assert legacy_b1 not in html_str and legacy_b2 not in html_str
+    assert "实战专家交易观点全记录 · 每日报告总结" in html_str
 
     # 校验中国红·琥珀暖调色板
     for color in ("#b83a29", "#bf0000", "#4a1414", "#2f7a5e", "#f0f7f2", "#d5993a", "#b23a3a", "#faeded", "#fdf6f6", "#fff5f5"):
@@ -140,6 +144,10 @@ async def test_playwright_pdf_export_and_fitz_whitebox_audit():
 
     # 7 张收录原图 + 1 张期权收盘持仓截图 = 8 张光栅原图（第 6 章分时图为高清矢量 SVG）
     assert total_images == 8
+    legacy_b1 = "猎鹿人" + "OS"
+    legacy_b2 = "依瓦" + "OS"
+    assert legacy_b1 not in full_text and legacy_b2 not in full_text
+    assert "实战专家交易观点全记录 · 每日报告总结" in full_text
 
     for kw in (
         "1,151",
