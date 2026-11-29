@@ -704,6 +704,14 @@ class ChatOrchestrator:
                 out = f"{out}\n\n{truth_block}"
             except Exception as e:
                 logger.warning("[orch] 注入大盘多周期MACD真值表失败: {}", e)
+        # 当用户调用 hunter_expert_trading_record_exporter 或询问沙涛/实战专家交易观点全记录导出时，自动注入确定性真值表
+        if any(k in (q or "") for k in ("交易观点全记录", "沙涛", "大盘分析全记录", "实战专家", "分时实测", "预测台账")):
+            try:
+                from app.services.expert_trading_record_exporter import format_expert_record_truth_context_for_llm
+                expert_truth = format_expert_record_truth_context_for_llm()
+                out = f"{out}\n\n{expert_truth}"
+            except Exception as e:
+                logger.warning("[orch] 注入实战专家交易观点全记录真值表失败: {}", e)
         return out
 
     def _emit(self, name: str, data: dict) -> SSEEvent:

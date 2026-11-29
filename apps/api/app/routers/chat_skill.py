@@ -64,6 +64,21 @@ MAX_TPL_LEN = 500        # 模板长度上限
 #
 # 加载器见 app/services/skill_files.py · 生成脚本见 scripts/migrate_skills_to_files.py
 SKILL_PRESET_META: dict[str, dict] = {
+    "hunter_expert_trading_record_exporter": {
+        "key": "hunter_expert_trading_record_exporter",
+        "name": "交易观点全记录PDF导出",
+        "display_name": "交易观点全记录PDF导出",
+        "icon": "📑",
+        "category": "深度复盘",
+        "brand": "猎鹿人OS / 依瓦OS · 交易观点全记录",
+        "source_url": "https://hunter.agentpit.io",
+        "tags": ["实战专家复盘", "交易观点全记录", "大盘分析研报", "分时实测验真", "预测台账", "PDF与HTML导出"],
+        "summary": "将实战专家整月群聊发言、画图截图、技术面四件套、预测台账与实盘操作链，对照大盘日K线与241个1分钟分时真值确定性计算，导出14页A4中国红暖调专业研报级PDF与独立HTML。",
+        "hint": "实战专家整月复盘 · 241点分时实测验真 · 对错并列预测台账 · 期权倍数确定性换算 · 14页A4中国红PDF与HTML导出",
+        "long_desc": "将实战专家整月群聊发言、画图截图、技术面四件套、预测台账与实盘操作链，对照大盘日K线与241个1分钟分时真值确定性计算，导出14页A4中国红暖调专业研报级PDF与独立HTML。",
+        "sample_prompt": "请调用实战专家交易观点全记录导出工具，将沙涛在2026年11月的群聊发言与原图，对照同期大盘真实日K线与关键变盘日241个1分钟分时真值，按九大标准章节生成中国红暖调专业研报级 HTML 与 A4 PDF 文件。",
+        "prompt_tpl": "请调用实战专家交易观点全记录导出工具，将{专家/群友名称}在{年份月份，如2026年11月}的群聊发言与原图，对照同期大盘真实日K线与关键变盘日241个1分钟分时真值，按九大标准章节生成中国红暖调专业研报级 HTML 与 A4 PDF 文件。",
+    },
     "hunter_index_macd_divergence_alert": {
         "key": "hunter_index_macd_divergence_alert",
         "name": "大盘多周期MACD背离哨兵",
@@ -114,6 +129,12 @@ def _builtins() -> list[dict]:
             for k, v in preset.items():
                 if v and not it.get(k):
                     it[k] = v
+            if preset.get("icon"):
+                it["icon"] = preset["icon"]
+            if preset.get("category"):
+                it["category"] = preset["category"]
+            if preset.get("display_name"):
+                it["display_name"] = preset["display_name"]
             it["name"] = preset.get("name") or preset.get("display_name") or it.get("name")
             if not it.get("prompt_tpl") and preset.get("sample_prompt"):
                 it["prompt_tpl"] = preset["sample_prompt"]

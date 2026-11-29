@@ -47,7 +47,7 @@ SKILLS_DIR = _resolve_default_skills_dir()
 USER_SKILLS_DIR = Path(os.getenv("HUNTER_USER_SKILLS_DIR", "/opt/hunter-user-skills"))
 
 # 分类展示顺序 · 前端 SkillManager 按此分组
-CATEGORY_ORDER = ["快速判断", "综合分析", "投研报告", "估值建模",
+CATEGORY_ORDER = ["快速判断", "综合分析", "深度复盘", "深度复盘导出", "投研报告", "估值建模",
                   "事件与筛选", "组合级", "尽调风控", "其他"]
 
 _cache: list[dict] | None = None

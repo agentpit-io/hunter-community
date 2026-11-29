@@ -1,0 +1,65 @@
+{
+  "fig1.png": {
+    "width": 557,
+    "height": 572,
+    "bytes": 16403,
+    "kb_calc": "16.0 KB",
+    "label_kb": "16.4 KB"
+  },
+  "fig2.png": {
+    "width": 553,
+    "height": 509,
+    "bytes": 18114,
+    "kb_calc": "17.7 KB",
+    "label_kb": "19.2 KB"
+  },
+  "fig3.png": {
+    "width": 669,
+    "height": 551,
+    "bytes": 20502,
+    "kb_calc": "20.0 KB",
+    "label_kb": "22.2 KB"
+  },
+  "fig4.png": {
+    "width": 551,
+    "height": 512,
+    "bytes": 15421,
+    "kb_calc": "15.1 KB",
+    "label_kb": "15.4 KB 档"
+  },
+  "fig5.png": {
+    "width": 1014,
+    "height": 387,
+    "bytes": 15381,
+    "kb_calc": "15.0 KB",
+    "label_kb": "15.7 KB"
+  },
+  "fig6.png": {
+    "width": 542,
+    "height": 521,
+    "bytes": 16678,
+    "kb_calc": "16.3 KB",
+    "label_kb": "16.3 KB"
+  },
+  "fig7.png": {
+    "width": 1464,
+    "height": 476,
+    "bytes": 36042,
+    "kb_calc": "35.2 KB",
+    "label_kb": "40.6 KB，本批最大一张"
+  },
+  "option_pos.png": {
+    "width": 281,
+    "height": 236,
+    "bytes": 3035,
+    "kb_calc": "3.0 KB",
+    "label_kb": "3.0 KB"
+  },
+  "intraday_orig.png": {
+    "width": 1575,
+    "height": 990,
+    "bytes": 130926,
+    "kb_calc": "127.9 KB",
+    "label_kb": "127.9 KB"
+  }
+}

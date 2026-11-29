@@ -818,6 +818,17 @@ async function handle(req: Request, segs: string[]): Promise<Response> {
           }
         }
 
+        // ── 实战专家交易观点与大盘复盘全记录 PDF/HTML 导出 · 自动注入确定性真值表 ──
+        const isExpertRecordSkill =
+          pickedSkill === 'hunter_expert_trading_record_exporter' ||
+          /交易观点全记录|沙涛|大盘分析全记录|实战专家|分时实测|预测台账/i.test(userTextCombined)
+        if (isExpertRecordSkill) {
+          const expCtx = await hermes('GET', '/api/market/expert-trading-record/context?case=shatao_202611', token)
+          if (expCtx.ok && expCtx.data?.truth_context) {
+            body.system = `${body.system || ''}\n\n${expCtx.data.truth_context}`
+          }
+        }
+
         const reqModelStr = body.model
           ? `${body.model.providerID || ''}/${body.model.modelID || ''}`
           : 'default'

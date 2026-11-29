@@ -602,3 +602,42 @@ def _api_internal_index_macd_scan(
     return scan_res
 
 
+# ─────────────────────────────────────────────────────────────────────
+# 实战专家交易观点与大盘复盘全记录 PDF & HTML 导出 · 内部 MCP 工具桥接端点
+# ─────────────────────────────────────────────────────────────────────
+
+class ExpertRecordExportIn(BaseModel):
+    case: str | None = "shatao_202611"
+    expert_name: str | None = None
+    period_month: str | None = None
+    group_name: str | None = None
+    key_intraday_date: str | None = None
+
+
+@router.post("/market/expert_record_export_pdf_html")
+@router.get("/market/expert_record_export_pdf_html")
+async def _api_internal_expert_record_export(
+    request: Request,
+    body: ExpertRecordExportIn | None = None,
+    case: str | None = None,
+    expert_name: str | None = None,
+):
+    from app.services.expert_trading_record_exporter import (
+        format_expert_record_truth_context_for_llm,
+        generate_expert_trading_record_bundle,
+    )
+
+    payload: dict = {}
+    if body:
+        payload = body.model_dump(exclude_none=True)
+    if case:
+        payload["case"] = case
+    if expert_name:
+        payload["expert_name"] = expert_name
+
+    res = await generate_expert_trading_record_bundle(payload=payload, render_pdf=True)
+    res["truth_context"] = format_expert_record_truth_context_for_llm(payload)
+    return res
+
+
+
