@@ -34,7 +34,7 @@ def parse_md_bytes(raw_bytes: bytes, filename: str) -> ParsedDocument:
         raise ValueError("Markdown/文本文件内容为空或编码无法识别")
 
     ext = Path(filename).suffix.lower().lstrip(".") or "md"
-    if ext not in ("md", "txt"):
+    if ext not in ("md", "txt", "log"):
         ext = "md"
 
     # 按二级以上标题或 3000 字切分章节

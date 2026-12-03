@@ -404,7 +404,7 @@ async def _handle_upload(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             400,
-            f"不支持的文件类型 .{ext}，目前支持上传 PDF、Excel(.xlsx/.xls/.csv)、Word(.docx) 或 Markdown(.md/.txt)",
+            f"不支持的文件类型 .{ext}，目前支持上传 PDF、Excel(.xlsx/.xls/.csv)、Word(.docx)、Markdown/日志(.md/.txt/.log) 或图片(.png/.jpg/.jpeg)",
         )
 
     raw_bytes = await file.read()

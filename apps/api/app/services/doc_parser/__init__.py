@@ -8,11 +8,12 @@ from typing import Any, Callable
 from app.services.doc_parser.base import ParsedDocument, ParsedPage
 from app.services.doc_parser.docx_parser import parse_docx_bytes
 from app.services.doc_parser.excel_parser import parse_excel_bytes
+from app.services.doc_parser.image_parser import parse_image_bytes
 from app.services.doc_parser.md_parser import parse_md_bytes
 from app.services.doc_parser.pdf_parser import parse_pdf_bytes
 from app.services.doc_parser.stock_extractor import extract_stocks_from_text
 
-ALLOWED_EXTENSIONS = {"pdf", "xlsx", "xls", "csv", "docx", "md", "txt"}
+ALLOWED_EXTENSIONS = {"pdf", "xlsx", "xls", "csv", "docx", "md", "txt", "log", "png", "jpg", "jpeg", "webp"}
 
 _DISPATCH_MAP: dict[str, Callable[[bytes, str], ParsedDocument]] = {
     "pdf": parse_pdf_bytes,
@@ -22,6 +23,11 @@ _DISPATCH_MAP: dict[str, Callable[[bytes, str], ParsedDocument]] = {
     "docx": parse_docx_bytes,
     "md": parse_md_bytes,
     "txt": parse_md_bytes,
+    "log": parse_md_bytes,
+    "png": parse_image_bytes,
+    "jpg": parse_image_bytes,
+    "jpeg": parse_image_bytes,
+    "webp": parse_image_bytes,
 }
 
 
