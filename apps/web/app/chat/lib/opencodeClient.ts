@@ -206,9 +206,11 @@ export function formatModelDisplayName(
       !name ||
       name === 'hunter-chat' ||
       name.includes('3.8') ||
-      name === 'Hunter-Gemini 4 Argon'
+      name.includes('4.0') ||
+      name === 'Hunter-Gemini 4 Argon' ||
+      name === 'Hunter-Gemini 3.8'
     ) {
-      return 'Hunter-Gemini 4 Argon（谷歌 4.0）'
+      return 'Hunter-Gemini 3.8（谷歌 3.8）'
     }
     return name
   }
@@ -217,15 +219,22 @@ export function formatModelDisplayName(
       !name ||
       name === 'hunter-deep' ||
       name.includes('3.8') ||
-      !name.includes('谷歌 4.0')
+      name.includes('4.0') ||
+      name.includes('深度')
     ) {
-      return 'Hunter-Gemini 4 Argon（谷歌 4.0 · 深度推理）'
+      return 'Hunter-Gemini 3.8（谷歌 3.8 · 深度分析）'
+    }
+    return name
+  }
+  if (modelId === 'gemini-3.8-flash') {
+    if (!name || name === 'gemini-3.8-flash') {
+      return 'Gemini 3.8 Flash（谷歌 3.8）'
     }
     return name
   }
   if (modelId === 'gemini-4-argon') {
     if (!name || name === 'gemini-4-argon') {
-      return 'Gemini 4 Argon（谷歌 4.0）'
+      return 'Gemini 3.8 Flash（谷歌 3.8）'
     }
     return name
   }

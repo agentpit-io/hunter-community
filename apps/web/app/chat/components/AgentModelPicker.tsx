@@ -198,12 +198,24 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
     (rawMid ? formatModelDisplayName(rawPid, rawMid, rawMid) : '') ||
     '选模型'
 
+  const isCurGemini38 =
+    rawMid === 'hunter-chat' ||
+    rawMid === 'hunter-deep' ||
+    rawMid === 'gemini-3.8-flash' ||
+    rawMid === 'gemini-4-argon' ||
+    label.includes('Gemini 3.8') ||
+    label.includes('Gemini 4 Argon')
+
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        title="切换 model"
+        title={
+          isCurGemini38
+            ? '底层模型：Google Gemini 3.8 Flash（谷歌 3.8 极速模型 · 100 万上下文）'
+            : '切换 model'
+        }
         style={{
           padding: '5px 10px',
           background: 'transparent',
@@ -267,10 +279,12 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
               {Object.entries(p.models).map(([mid, m]) => {
                 const isCur = `${p.id}/${mid}` === currentKey
                 const disp = formatModelDisplayName(p.id, mid, m.name)
-                const isArgon =
+                const isGemini38 =
                   mid === 'hunter-chat' ||
                   mid === 'hunter-deep' ||
+                  mid === 'gemini-3.8-flash' ||
                   mid === 'gemini-4-argon' ||
+                  disp.includes('Gemini 3.8') ||
                   disp.includes('Gemini 4 Argon')
                 return (
                   <button
@@ -280,6 +294,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
                       onChange(p.id, mid, disp)
                       setOpen(false)
                     }}
+                    title={isGemini38 ? '底层模型：Google Gemini 3.8 Flash（谷歌 3.8 极速模型 · 100 万上下文）' : disp}
                     style={{
                       width: '100%',
                       padding: '8px 12px',
@@ -304,9 +319,9 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 600 }}>{disp}</div>
-                      {isArgon && (
+                      {isGemini38 && (
                         <div style={{ fontSize: 11, color: HUNTER.INK_F, marginTop: 2 }}>
-                          底层模型：Google Gemini 4 Argon（谷歌 4.0 旗舰推理 · 100 万上下文）
+                          底层模型：Google Gemini 3.8 Flash（谷歌 3.8 极速模型 · 100 万上下文）
                         </div>
                       )}
                     </div>

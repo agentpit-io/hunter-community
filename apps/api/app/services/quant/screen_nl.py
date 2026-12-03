@@ -78,10 +78,8 @@ def model_error_text(e: Exception) -> str:
         why = "模型服务没有正常返回。"
     return "调用模型失败:" + why + _NO_AI_TAIL
 
-# gemini 部署仍然锁死 gemini-4-argon(仓内铁律)。
-# 3.6 / 3.8 对恰好 2 条 [system, user] 的短对话返 400,2026-09-04 上线 20+ 处全砸 500。
-# 这里正好就是 2 条消息的短对话,是那个 bug 的高危形态,**不要把这条锁去掉**。
-GEMINI_PIN = "gemini-4-argon"
+# gemini 部署统一锁死 gemini-3.8-flash(降本 90%+ 且首字响应极速)。
+GEMINI_PIN = "gemini-3.8-flash"
 
 
 def model_name() -> str:

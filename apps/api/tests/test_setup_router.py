@@ -350,9 +350,9 @@ def test_reopen_does_not_wipe_config(client, monkeypatch):
     assert mem["cfg"].configured and mem["saved"] == []
 
 
-# ── v2.2.1 谷歌 4.0 展示名兜底与大模型调用日志跟踪 ──────────────────────
+# ── v2.2.1 谷歌 3.8 展示名兜底与大模型调用日志跟踪 ──────────────────────
 def test_opencode_admin_model_label_google4_fallback(monkeypatch):
-    """内置网关下即使网络抖动或返回不含谷歌 4.0 字样，也应返回 Hunter-Gemini 4 Argon（谷歌 4.0）。"""
+    """内置网关下即使网络抖动或返回不含谷歌 3.8 字样，也应返回 Hunter-Gemini 3.8（谷歌 3.8）。"""
     import httpx
 
     def _fail_get(*args, **kwargs):
@@ -360,7 +360,7 @@ def test_opencode_admin_model_label_google4_fallback(monkeypatch):
 
     monkeypatch.setattr(httpx, "get", _fail_get)
     label = OA.model_label("https://hunter.agentpit.io/api/saas/llm/v1", "hunt_tools_xxx", "hunter-chat")
-    assert label == "Hunter-Gemini 4 Argon（谷歌 4.0）"
+    assert label == "Hunter-Gemini 3.8（谷歌 3.8）"
 
 
 def test_llm_logs_and_download_never_leak_api_key(client, monkeypatch, tmp_path):
@@ -396,7 +396,7 @@ def test_llm_logs_and_download_never_leak_api_key(client, monkeypatch, tmp_path)
     assert r.status_code == 200
     body = r.json()
     assert secret_key not in r.text
-    assert body["llm_config"]["display_name"] == "Hunter-Gemini 4 Argon（谷歌 4.0）"
+    assert body["llm_config"]["display_name"] == "Hunter-Gemini 3.8（谷歌 3.8）"
     assert len(body["api_traces"]) >= 1
     assert body["api_traces"][0]["resp_model"] == "gemini-4-argon"
 

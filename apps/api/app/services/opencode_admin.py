@@ -32,8 +32,8 @@ _PROVIDER_ID = "hunter-llm"
 _ATOMCODE_PROVIDER_DEFAULT = "hunter"
 _SHIM_URL = os.getenv("LLM_SHIM_URL", "http://llm-shim:3999/v1").rstrip("/")
 BUILTIN_MODEL_LABELS = {
-    "hunter-chat": "Hunter-Gemini 4 Argon（谷歌 4.0）",
-    "hunter-deep": "Hunter-Gemini 4 Argon（谷歌 4.0 · 深度推理）",
+    "hunter-chat": "Hunter-Gemini 3.8（谷歌 3.8）",
+    "hunter-deep": "Hunter-Gemini 3.8（谷歌 3.8 · 深度分析）",
 }
 
 
@@ -177,7 +177,7 @@ def model_label(base_url: str, api_key: str, model: str) -> str:
                 if m.get("id") == model:
                     disp = (m.get("display_name") or "").strip()
                     if model in BUILTIN_MODEL_LABELS and (
-                        not disp or ("Gemini 4 Argon" in disp and "谷歌 4.0" not in disp)
+                        not disp or ("Gemini 4 Argon" in disp and "谷歌 4.0" not in disp) or ("Gemini 3.8" in disp and "谷歌 3.8" not in disp)
                     ):
                         disp = BUILTIN_MODEL_LABELS[model]
                     label = disp or model
