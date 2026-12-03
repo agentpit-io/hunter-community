@@ -577,20 +577,50 @@ async def compute_pro_prediction(
 
     loop = asyncio.get_event_loop()
 
-    # last_close 从 kronos_result 直接取，不需要等 K 线
-    _lc = kronos_result.get('last_close', 0.0)
+    raw_history = kronos_result.get('history') or []
 
-    # 并发获取 K 线（80日）、5日资金流向、PE 评分
+    # last_close 从 kronos_result 直接取，或从 history 尾部取
+    _lc = float(kronos_result.get('last_close') or 0.0)
+    if _lc <= 0 and raw_history:
+        _lc = float(raw_history[-1].get('close') or 0.0)
+
+    def _hist_to_bars(hist: list[dict]) -> list[dict]:
+        return [
+            {
+                'ts':     str(b.get('date') or b.get('ts') or '')[:10],
+                'date':   str(b.get('date') or b.get('ts') or '')[:10],
+                'open':   float(b.get('open') or b.get('close') or 0.0),
+                'high':   float(b.get('high') or b.get('close') or 0.0),
+                'low':    float(b.get('low') or b.get('close') or 0.0),
+                'close':  float(b.get('close') or 0.0),
+                'volume': int(b.get('volume') or 0),
+            }
+            for b in hist
+            if float(b.get('close') or 0.0) > 0
+        ]
+
+    # 并发获取 K 线（80日，若 kronos_result 已有充足 history 则优先复用）、5日资金流向、PE 评分
     # _fetch_flow_sync 不再传 url/token · 走 finance_data_auth 统一入口
     # (旧代码硬读 env 导致 Community 用户 hunter key 拿不到 · 三个因子恒为 0)
+    async def _get_bars():
+        if len(raw_history) >= 60:
+            return _hist_to_bars(raw_history)
+        fetched = await loop.run_in_executor(None, lambda: get_kline(code, period='daily', limit=80))
+        if fetched:
+            return fetched
+        return _hist_to_bars(raw_history)
+
     kline_bars, flow_5d, pe_score = await asyncio.gather(
-        loop.run_in_executor(None, lambda: get_kline(code, period='daily', limit=80)),
+        _get_bars(),
         loop.run_in_executor(None, lambda: _fetch_flow_sync(sym or code)),
         loop.run_in_executor(None, lambda: factor_pe(code, _lc)),
     )
 
+    if not kline_bars and raw_history:
+        kline_bars = _hist_to_bars(raw_history)
+
     bars   = kline_bars
-    closes = [b['close'] for b in bars]
+    closes = [b['close'] for b in bars if float(b.get('close') or 0) > 0]
 
     # 诊断 log · bars<60 导致 ma_align=0 · flow_5d=[] 导致 main_flow/flow_div=0
     logger.info("[factor:{}] bars={} flow_5d={} pe_score={} last_close={}",
@@ -598,14 +628,18 @@ async def compute_pro_prediction(
 
     # 历史波动率（20日）
     if len(closes) >= 21:
-        returns = [(closes[i] - closes[i - 1]) / closes[i - 1] for i in range(1, len(closes))]
-        sigma   = (sum(r ** 2 for r in returns[-20:]) / 20) ** 0.5
+        returns = [(closes[i] - closes[i - 1]) / closes[i - 1] for i in range(1, len(closes)) if closes[i - 1] > 0]
+        sigma   = (sum(r ** 2 for r in returns[-20:]) / 20) ** 0.5 if len(returns) >= 20 else 0.02
     else:
         sigma = 0.02  # 默认 2% 日波动率
 
-    last_close  = kronos_result.get('last_close', closes[-1] if closes else 1)
     predictions = kronos_result.get('predictions', [])
-    kronos_end  = predictions[-1]['close'] if predictions else last_close
+    last_close  = float(kronos_result.get('last_close') or 0.0)
+    if last_close <= 0 and closes:
+        last_close = float(closes[-1])
+    if last_close <= 0 and predictions:
+        last_close = float(predictions[0].get('open') or predictions[0].get('close') or 0.0)
+    kronos_end  = float(predictions[-1]['close']) if predictions else last_close
     kronos_ret  = (kronos_end - last_close) / last_close if last_close > 0 else 0
 
     factors: dict[str, float] = {
@@ -644,15 +678,36 @@ async def compute_pro_prediction(
 
     adj_return_pct = (
         (adjusted_predictions[-1]['close'] - last_close) / last_close * 100
-        if adjusted_predictions else 0
+        if adjusted_predictions and last_close > 0 else 0
     )
 
     # 复赛 §3.C · 概率分布输出 · 复用 Day4 calibration 模块
     # 严禁 mock 兜底 · 样本 < 30 一律 None · 前端显"数据不足"
     distribution = _build_distribution(code, adj_return_pct)
 
+    history_out = kronos_result.get('history') or [
+        {
+            'date':   str(b.get('date') or b.get('ts') or '')[:10],
+            'open':   round(float(b.get('open') or b.get('close') or 0.0), 2),
+            'high':   round(float(b.get('high') or b.get('close') or 0.0), 2),
+            'low':    round(float(b.get('low') or b.get('close') or 0.0), 2),
+            'close':  round(float(b.get('close') or 0.0), 2),
+            'volume': int(b.get('volume') or 0),
+        }
+        for b in bars
+    ]
+    last_date_out = str(
+        kronos_result.get('last_date')
+        or kronos_result.get('last_historical_date')
+        or (history_out[-1]['date'] if history_out else '')
+        or ''
+    )[:10]
+
     return {
         **kronos_result,
+        'history':     history_out,
+        'last_close':  round(float(last_close), 2) if last_close > 0 else 0.0,
+        'last_date':   last_date_out,
         'predictions': adjusted_predictions,
         'pro': {
             'composite_score':      round(composite, 3),

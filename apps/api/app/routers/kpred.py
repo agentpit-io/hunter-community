@@ -102,9 +102,22 @@ def _get_latest_close_yahoo(bare: str) -> tuple[float, str]:
         r.raise_for_status()
         d = r.json()
         result = ((d.get("chart") or {}).get("result") or [{}])[0]
+        meta = result.get("meta") or {}
         ts_list = result.get("timestamp") or []
         q = ((result.get("indicators") or {}).get("quote") or [{}])[0]
         closes = q.get("close") or []
+        rm_price = float(meta.get("regularMarketPrice") or 0)
+        rm_time = int(meta.get("regularMarketTime") or 0)
+        if ts_list and (len(closes) < len(ts_list) or closes[-1] is None) and rm_price > 0:
+            date_str = _dt.utcfromtimestamp(rm_time or ts_list[-1]).strftime("%Y-%m-%d")
+            close = round(rm_price, 2)
+            try:
+                from app.services.gm.yahoo_hk import _cache_set as _rd_set
+                _rd_set(cache_key, {"close": close, "date": date_str}, _YAHOO_CACHE_TTL)
+            except Exception:
+                pass
+            logger.info("kpred {} yahoo meta hit: {} @ {}", bare, close, date_str)
+            return close, date_str
         # 从尾部往前找最后一根 close 非空的 bar
         for i in range(len(ts_list) - 1, -1, -1):
             if i < len(closes) and closes[i] is not None:
@@ -167,7 +180,7 @@ async def _fix_stale_kronos_result(code: str, kronos_result: dict) -> tuple[dict
     并后台订阅 watchlist，确保下次调用时数据实时。"""
     from datetime import date, timedelta
 
-    kronos_last_str = kronos_result.get("last_date", "")
+    kronos_last_str = kronos_result.get("last_date") or kronos_result.get("last_historical_date") or ""
     if not kronos_last_str:
         return kronos_result, None
     try:
@@ -293,6 +306,7 @@ def _get_history_yahoo(bare: str, limit: int = 80) -> list[dict]:
             )
         r.raise_for_status()
         result = ((r.json().get("chart") or {}).get("result") or [{}])[0]
+        meta = result.get("meta") or {}
         ts_list = result.get("timestamp") or []
         q = ((result.get("indicators") or {}).get("quote") or [{}])[0]
         opens  = q.get("open") or []
@@ -302,14 +316,31 @@ def _get_history_yahoo(bare: str, limit: int = 80) -> list[dict]:
         vols   = q.get("volume") or []
         bars: list[dict] = []
         for i, ts in enumerate(ts_list):
-            if i >= len(closes) or closes[i] is None:
+            raw_c = closes[i] if i < len(closes) else None
+            if raw_c is None and i == len(ts_list) - 1 and float(meta.get("regularMarketPrice") or 0) > 0:
+                c_ = round(float(meta["regularMarketPrice"]), 2)
+                prev_c = bars[-1]["close"] if bars else c_
+                o_ = round(float(opens[i]), 2) if i < len(opens) and opens[i] is not None else prev_c
+                h_ = round(float(meta.get("regularMarketDayHigh") or max(o_, c_)), 2)
+                l_ = round(float(meta.get("regularMarketDayLow") or min(o_, c_)), 2)
+                v_ = int(meta.get("regularMarketVolume") or 0)
+                bars.append({
+                    "date":   _dt.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
+                    "open":   o_,
+                    "high":   max(h_, o_, c_),
+                    "low":    min(l_, o_, c_) if l_ > 0 else min(o_, c_),
+                    "close":  c_,
+                    "volume": v_,
+                })
                 continue
-            c_ = float(closes[i])
+            if raw_c is None:
+                continue
+            c_ = round(float(raw_c), 2)
             bars.append({
                 "date":   _dt.utcfromtimestamp(ts).strftime("%Y-%m-%d"),
-                "open":   float(opens[i])  if i < len(opens)  and opens[i]  is not None else c_,
-                "high":   float(highs[i])  if i < len(highs)  and highs[i]  is not None else c_,
-                "low":    float(lows[i])   if i < len(lows)   and lows[i]   is not None else c_,
+                "open":   round(float(opens[i]), 2)  if i < len(opens)  and opens[i]  is not None else c_,
+                "high":   round(float(highs[i]), 2)  if i < len(highs)  and highs[i]  is not None else c_,
+                "low":    round(float(lows[i]), 2)   if i < len(lows)   and lows[i]   is not None else c_,
                 "close":  c_,
                 "volume": int(vols[i])     if i < len(vols)   and vols[i]   is not None else 0,
             })
@@ -317,6 +348,84 @@ def _get_history_yahoo(bare: str, limit: int = 80) -> list[dict]:
     except Exception as e:
         logger.warning("kpred %s yahoo history failed: %s", bare, e)
         return []
+
+
+def _resolve_stock_name(bare: str) -> str:
+    """从 STOCK_MAP / dynamic_map / 腾讯实时快照获取股票中文名称。"""
+    try:
+        from app.config import STOCK_MAP
+        from app.services import finance_data_client as _fdc
+        s = STOCK_MAP.get(bare) or _fdc._dynamic_map.get(bare)
+        if s and s.get("name") and s["name"] != bare:
+            return str(s["name"])
+    except Exception:
+        pass
+    try:
+        from app.services import market_source
+        q = market_source.quote(bare)
+        if q and q.get("name") and str(q["name"]).strip():
+            return str(q["name"]).strip()
+    except Exception:
+        pass
+    return bare
+
+
+async def _enrich_kronos_result(code: str, kronos_result: dict) -> dict:
+    """归一化并补齐上游 Kronos 返回结构：
+    1) 对齐 last_date（兼容新版上游 last_historical_date）
+    2) 补齐 history（若上游未返回，用 _get_history_yahoo(bare, 80) 拉取）
+    3) 补齐 last_close（优先从 history[-1]['close']，其次 _get_latest_close(bare)）
+    4) 补齐 name（从 STOCK_MAP / _dynamic_map / market_source 获取）
+    """
+    bare = code.split(".")[0] if "." in code else code
+    loop = asyncio.get_event_loop()
+    enriched = dict(kronos_result or {})
+
+    if not enriched.get("symbol"):
+        enriched["symbol"] = bare
+
+    # 1) 对齐 last_date
+    last_date = str(
+        enriched.get("last_date")
+        or enriched.get("last_historical_date")
+        or ""
+    ).strip()[:10]
+
+    # 2) 确保 history 非空
+    history = enriched.get("history")
+    if not isinstance(history, list) or not history:
+        history = await loop.run_in_executor(None, lambda: _get_history_yahoo(bare, 80))
+    enriched["history"] = history or []
+
+    # 3) 确保 last_close > 0 及 last_date 非空
+    last_close = float(enriched.get("last_close") or 0.0)
+    if last_close <= 0 and enriched["history"]:
+        last_close = float(enriched["history"][-1].get("close") or 0.0)
+    if not last_date and enriched["history"]:
+        last_date = str(enriched["history"][-1].get("date") or "")[:10]
+
+    if last_close <= 0 or not last_date:
+        c_val, d_val = await loop.run_in_executor(None, lambda: _get_latest_close(bare))
+        if last_close <= 0 and c_val > 0:
+            last_close = float(c_val)
+        if not last_date and d_val:
+            last_date = str(d_val)[:10]
+
+    if last_close <= 0:
+        preds = enriched.get("predictions") or []
+        if preds:
+            last_close = float(preds[0].get("open") or preds[0].get("close") or 0.0)
+
+    enriched["last_close"] = round(last_close, 2) if last_close > 0 else 0.0
+    enriched["last_date"] = last_date
+
+    # 4) 确保 name
+    cur_name = str(enriched.get("name") or "").strip()
+    if not cur_name or cur_name in (bare, code):
+        stock_name = await loop.run_in_executor(None, lambda: _resolve_stock_name(bare))
+        enriched["name"] = stock_name or cur_name or bare
+
+    return enriched
 
 
 def _synthesize_predictions(last_close: float, last_date: str, pred_len: int,
@@ -437,7 +546,7 @@ async def get_kpred(code: str, days: int = 10, request: Request = None):
     import time as _time
     _t0 = _time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=3.0, read=30.0, write=5.0, pool=3.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=120.0, write=5.0, pool=5.0)) as client:
             r = await client.post(
                 f"{_gw.kronos_url()}/predict",
                 json={"symbol": code, "pred_len": days},
@@ -449,12 +558,16 @@ async def get_kpred(code: str, days: int = 10, request: Request = None):
         if r.status_code != 200:
             raise HTTPException(502, f"Kronos 服务错误: {r.text[:200]}")
         result = r.json()
+        result = await _enrich_kronos_result(code, result)
         # 陈旧检测：非 watchlist 股票 → akshare 重锚定
         result, _stale = await _fix_stale_kronos_result(code, result)
-        last_close = result.get('last_close', 0)
+        last_close = float(result.get('last_close') or 0)
         preds      = result.get('predictions', [])
-        if preds and last_close:
+        if preds and last_close > 0:
             result['predictions'] = apply_daily_limit(preds, last_close, code)
+        result['history']    = result.get('history') or []
+        result['last_close'] = round(last_close, 2) if last_close > 0 else 0.0
+        result['last_date']  = result.get('last_date') or result.get('last_historical_date') or ''
 
         # 后台写记忆（可选，失败不影响返回）
         user_id = _optional_user_id(request)
@@ -546,7 +659,7 @@ async def get_kpred_pro(
     else:
         logger.info("[kpred:pro] POST Kronos · code={} · days={}", code, days)
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=3.0, read=30.0, write=5.0, pool=3.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=120.0, write=5.0, pool=5.0)) as client:
                 r = await client.post(
                     f"{_gw.kronos_url()}/predict",
                     json={"symbol": code, "pred_len": days},
@@ -576,6 +689,9 @@ async def get_kpred_pro(
         except httpx.TimeoutException:
             raise HTTPException(504, "Kronos 预测超时，请稍后重试")
 
+    # Step 1.2: 归一化与补齐 history / last_close / last_date / name
+    kronos_result = await _enrich_kronos_result(code, kronos_result)
+
     # Step 1.5: 陈旧检测 — 非 watchlist 股票数据可能落后，用 akshare 重锚定
     _t_stale = _time_pro.time()
     kronos_result, _stale_note = await _fix_stale_kronos_result(code, kronos_result)
@@ -589,6 +705,15 @@ async def get_kpred_pro(
     except Exception as e:
         raise HTTPException(500, f"Pro 因子计算失败: {str(e)[:200]}")
     logger.info("[kpred:pro] 8 因子引擎完成 · code={} · 耗时 {:.2f}s", code, _time_pro.time() - _t_factor)
+
+    pro_result["history"]    = pro_result.get("history") or kronos_result.get("history") or []
+    pro_result["last_close"] = float(pro_result.get("last_close") or kronos_result.get("last_close") or 0.0)
+    pro_result["last_date"]  = (
+        pro_result.get("last_date")
+        or kronos_result.get("last_date")
+        or kronos_result.get("last_historical_date")
+        or ""
+    )
 
     # 后台写记忆（用 factor_return_pct 判断方向，可选，失败不影响返回）
     user_id = _optional_user_id(request)

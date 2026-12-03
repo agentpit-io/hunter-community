@@ -1106,4 +1106,25 @@ def get_kline_with_fallback(code: str, period: str = "daily", limit: int = 120) 
         _cache.set(_cache_key, fresh, 300)          # TTL 5 min
         return fresh
 
-    return bars  # akshare 也失败则返回原有数据（至少有历史形态）
+    # akshare 失败（如海外网络拦截）→ Yahoo Finance 日线兜底
+    try:
+        from app.routers.kpred import _get_history_yahoo
+        yh_bars = _get_history_yahoo(bare, limit=limit)
+        if yh_bars:
+            converted = [
+                {
+                    "ts":     str(b.get("date") or "")[:10],
+                    "open":   _f(b.get("open")),
+                    "high":   _f(b.get("high")),
+                    "low":    _f(b.get("low")),
+                    "close":  _f(b.get("close")),
+                    "volume": int(b.get("volume") or 0),
+                }
+                for b in yh_bars
+            ]
+            _cache.set(_cache_key, converted, 300)
+            return converted
+    except Exception:
+        pass
+
+    return bars  # akshare / Yahoo 也失败则返回原有数据（至少有历史形态）
