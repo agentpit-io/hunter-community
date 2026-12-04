@@ -202,29 +202,10 @@ export function formatModelDisplayName(
 ): string {
   const name = (rawName || '').trim()
   if (modelId === 'hunter-chat') {
-    if (
-      !name ||
-      name === 'hunter-chat' ||
-      name.includes('3.8') ||
-      name.includes('4.0') ||
-      name === 'Hunter-Gemini 4 Argon' ||
-      name === 'Hunter-Gemini 3.8'
-    ) {
-      return 'Hunter-Gemini 3.8（谷歌 3.8）'
-    }
-    return name
+    return 'Hunter-Gemini 3.8（谷歌 3.8）'
   }
   if (modelId === 'hunter-deep') {
-    if (
-      !name ||
-      name === 'hunter-deep' ||
-      name.includes('3.8') ||
-      name.includes('4.0') ||
-      name.includes('深度')
-    ) {
-      return 'Hunter-Gemini 3.8（谷歌 3.8 · 深度分析）'
-    }
-    return name
+    return 'Hunter-Gemini 3.8（谷歌 3.8 · 深度推理）'
   }
   if (modelId === 'gemini-3.8-flash') {
     if (!name || name === 'gemini-3.8-flash') {
@@ -232,11 +213,8 @@ export function formatModelDisplayName(
     }
     return name
   }
-  if (modelId === 'gemini-4-argon') {
-    if (!name || name === 'gemini-4-argon') {
-      return 'Gemini 3.8 Flash（谷歌 3.8）'
-    }
-    return name
+  if (modelId === 'gemini-4-argon' || modelId.includes('4-argon') || modelId.includes('gemini-4')) {
+    return 'Gemini 3.8 Flash（谷歌 3.8）'
   }
   return name || modelId
 }

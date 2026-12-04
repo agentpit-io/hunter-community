@@ -179,14 +179,19 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
 
   const flat: FlatModel[] = []
   providers.forEach((p) => {
-    Object.entries(p.models).forEach(([mid, m]) => {
-      flat.push({
-        providerID: p.id,
-        providerName: p.name,
-        modelID: mid,
-        displayName: m.name || mid,
+    Object.entries(p.models)
+      .filter(([mid, m]) => {
+        const d = (m.name || mid).toLowerCase()
+        return !mid.includes('4-argon') && !mid.includes('gemini-4') && !d.includes('4.0') && !d.includes('4 argon')
       })
-    })
+      .forEach(([mid, m]) => {
+        flat.push({
+          providerID: p.id,
+          providerName: p.name,
+          modelID: mid,
+          displayName: m.name || mid,
+        })
+      })
   })
 
   const currentKey = value
@@ -202,9 +207,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
     rawMid === 'hunter-chat' ||
     rawMid === 'hunter-deep' ||
     rawMid === 'gemini-3.8-flash' ||
-    rawMid === 'gemini-4-argon' ||
-    label.includes('Gemini 3.8') ||
-    label.includes('Gemini 4 Argon')
+    label.includes('Gemini 3.8')
 
   return (
     <div ref={ref} style={{ position: 'relative' }}>
@@ -276,16 +279,19 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
               >
                 {p.name}
               </div>
-              {Object.entries(p.models).map(([mid, m]) => {
+              {Object.entries(p.models)
+                .filter(([mid, m]) => {
+                  const d = (m.name || mid).toLowerCase()
+                  return !mid.includes('4-argon') && !mid.includes('gemini-4') && !d.includes('4.0') && !d.includes('4 argon')
+                })
+                .map(([mid, m]) => {
                 const isCur = `${p.id}/${mid}` === currentKey
                 const disp = formatModelDisplayName(p.id, mid, m.name)
                 const isGemini38 =
                   mid === 'hunter-chat' ||
                   mid === 'hunter-deep' ||
                   mid === 'gemini-3.8-flash' ||
-                  mid === 'gemini-4-argon' ||
-                  disp.includes('Gemini 3.8') ||
-                  disp.includes('Gemini 4 Argon')
+                  disp.includes('Gemini 3.8')
                 return (
                   <button
                     key={mid}
