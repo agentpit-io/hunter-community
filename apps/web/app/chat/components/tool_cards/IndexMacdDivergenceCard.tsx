@@ -561,6 +561,28 @@ interface RadarDim {
   note: string
 }
 
+// 齿轮链在 MCP 紧凑 payload 中常缺 gear_detail，此时从 periods[].status 派生：
+// BULLISH_CONFIRMED / BEARISH_CONFIRMED → confirmed；*_BREWING → brewing；
+// NEUTRAL_* / UNAVAILABLE 不参与统计。缺 periods 返回空集，调用方保持 `—`，不造数。
+function deriveGearFromPeriods(item?: IndexItem): { confirmed: Set<string>; brewing: Set<string> } {
+  const confirmed = new Set<string>()
+  const brewing = new Set<string>()
+  const periods = item?.periods
+  if (!periods) return { confirmed, brewing }
+  for (const [period, info] of Object.entries(periods)) {
+    const status = info?.status
+    if (!status || status === 'UNAVAILABLE') continue
+    if (status.endsWith('_CONFIRMED')) confirmed.add(period)
+    else if (status.endsWith('_BREWING')) brewing.add(period)
+  }
+  return { confirmed, brewing }
+}
+
+// gear_detail 存在时优先沿用后端原始分组（保持原逻辑），缺失才用周期状态派生。
+function hasGearDetail(item?: IndexItem): boolean {
+  return !!item?.gear_detail && 'bullish_confirmed_periods' in item.gear_detail
+}
+
 /**
  * 分数映射规则（全部来自 confluence / gear_detail 的确定性判定字段）：
  * - 空间：|偏离黄金分割位| ≤1.2% → 90；≤2% → 75；≤3% → 60；≤5% → 45；否则 30。
@@ -596,10 +618,14 @@ function deriveRadar(item: IndexItem | undefined): RadarDim[] {
   const bearC = gd.bearish_confirmed_periods || []
   const bullB = gd.bullish_brewing_periods || []
   const bearB = gd.bearish_brewing_periods || []
-  const hasGear = 'bullish_confirmed_periods' in gd
-  const confirmedCount = bullC.length + bearC.length
-  const brewingCount = bullB.length + bearB.length
-  const sync = !hasGear ? null : confirmedCount >= 2 ? 90 : confirmedCount === 1 ? 70 : brewingCount > 0 ? 50 : 30
+  const hasGear = hasGearDetail(item)
+  const derived = deriveGearFromPeriods(item)
+  const confirmedCount = hasGear ? bullC.length + bearC.length : derived.confirmed.size
+  const brewingCount = hasGear ? bullB.length + bearB.length : derived.brewing.size
+  // 缺 periods 或全部 UNAVAILABLE 时保持 `—`，不凭空造分。
+  const hasUsablePeriods = !!item.periods && Object.values(item.periods).some((p) => !!p?.status && p.status !== 'UNAVAILABLE')
+  const sync = hasGear || hasUsablePeriods ? (confirmedCount >= 2 ? 90 : confirmedCount === 1 ? 70 : brewingCount > 0 ? 50 : 30) : null
+  const syncNote = hasGear ? `${confirmedCount} 个确认周期` : hasUsablePeriods ? `${confirmedCount} 个确认周期（按周期状态派生）` : '—'
 
   const vr = num(vs.volume_ratio)
   const volume = vr === null ? null : vr >= 1.5 ? 90 : vr >= 1.15 ? 75 : vr >= 0.9 ? 55 : vr > 0 ? 35 : null
@@ -617,7 +643,7 @@ function deriveRadar(item: IndexItem | undefined): RadarDim[] {
       score: time,
       note: tw.nearest_fib_window !== null && tw.nearest_fib_window !== undefined ? `第 ${tw.nearest_fib_window} 日窗` : '—',
     },
-    { key: 'sync', name: '同步', score: sync, note: hasGear ? `${confirmedCount} 个确认周期` : '—' },
+    { key: 'sync', name: '同步', score: sync, note: syncNote },
     { key: 'volume', name: '量能', score: volume, note: vr === null ? '—' : `日线量比 ${fmt(vr)}` },
   ]
 }
@@ -684,8 +710,13 @@ function GearChain({
 }) {
   if (!item) return <div style={{ padding: 12, background: '#F2F1EE', borderRadius: 10, fontSize: 12, color: HUNTER.INK_F }}>齿轮数据暂缺 —</div>
   const gd = item.gear_detail || {}
-  const confirmed = new Set([...(gd.bullish_confirmed_periods || []), ...(gd.bearish_confirmed_periods || [])])
-  const brewing = new Set([...(gd.bullish_brewing_periods || []), ...(gd.bearish_brewing_periods || [])])
+  const derived = deriveGearFromPeriods(item)
+  const confirmed = hasGearDetail(item)
+    ? new Set([...(gd.bullish_confirmed_periods || []), ...(gd.bearish_confirmed_periods || [])])
+    : derived.confirmed
+  const brewing = hasGearDetail(item)
+    ? new Set([...(gd.bullish_brewing_periods || []), ...(gd.bearish_brewing_periods || [])])
+    : derived.brewing
   return (
     <div>
       <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginBottom: 6 }}>图 4 · 齿轮传导链（点级别切换主图）</div>
