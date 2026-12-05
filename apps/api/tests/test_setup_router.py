@@ -351,16 +351,48 @@ def test_reopen_does_not_wipe_config(client, monkeypatch):
 
 
 # ── v2.2.1 谷歌 3.8 展示名兜底与大模型调用日志跟踪 ──────────────────────
-def test_opencode_admin_model_label_google4_fallback(monkeypatch):
-    """内置网关下即使网络抖动或返回不含谷歌 3.8 字样，也应返回 Hunter-Gemini 3.8（谷歌 3.8）。"""
+def test_opencode_admin_model_label_google38_fallback(monkeypatch):
+    """内置网关下即使网络抖动或返回不含谷歌 3.8 字样，也应返回 Hunter-Gemini 3.8 展示名。"""
     import httpx
 
     def _fail_get(*args, **kwargs):
         raise httpx.ConnectTimeout("timeout")
 
     monkeypatch.setattr(httpx, "get", _fail_get)
-    label = OA.model_label("https://hunter.agentpit.io/api/saas/llm/v1", "hunt_tools_xxx", "hunter-chat")
-    assert label == "Hunter-Gemini 3.8（谷歌 3.8）"
+    chat = OA.model_label("https://hunter.agentpit.io/api/saas/llm/v1", "hunt_tools_xxx", "hunter-chat")
+    deep = OA.model_label("https://hunter.agentpit.io/api/saas/llm/v1", "hunt_tools_xxx", "hunter-deep")
+    assert chat == "Hunter-Gemini 3.8（谷歌 3.8）"
+    assert deep == "Hunter-Gemini 3.8（谷歌 3.8 · 深度推理）"
+
+
+def test_opencode_admin_model_label_prefers_upstream_chinese_brand(monkeypatch):
+    """上游已返回带「谷歌 3.8」的中文展示名时尊重上游；只给英文裸名时用内置兜底。"""
+    import httpx
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, display_name):
+            self._display_name = display_name
+
+        def json(self):
+            return {"data": [{"id": "hunter-chat", "display_name": self._display_name}]}
+
+    monkeypatch.setattr(
+        httpx, "get", lambda *a, **kw: _Resp("谷歌 3.8 旗舰推理")
+    )
+    assert (
+        OA.model_label("https://hunter.agentpit.io/api/saas/llm/v1", "k", "hunter-chat")
+        == "谷歌 3.8 旗舰推理"
+    )
+
+    monkeypatch.setattr(
+        httpx, "get", lambda *a, **kw: _Resp("Gemini 3.8 Flash")
+    )
+    assert (
+        OA.model_label("https://hunter.agentpit.io/api/saas/llm/v1", "k", "hunter-chat")
+        == "Hunter-Gemini 3.8（谷歌 3.8）"
+    )
 
 
 def test_llm_logs_and_download_never_leak_api_key(client, monkeypatch, tmp_path):

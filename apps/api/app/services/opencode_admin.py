@@ -33,7 +33,7 @@ _ATOMCODE_PROVIDER_DEFAULT = "hunter"
 _SHIM_URL = os.getenv("LLM_SHIM_URL", "http://llm-shim:3999/v1").rstrip("/")
 BUILTIN_MODEL_LABELS = {
     "hunter-chat": "Hunter-Gemini 3.8（谷歌 3.8）",
-    "hunter-deep": "Hunter-Gemini 3.8（谷歌 3.8 · 深度分析）",
+    "hunter-deep": "Hunter-Gemini 3.8（谷歌 3.8 · 深度推理）",
 }
 
 
@@ -176,8 +176,10 @@ def model_label(base_url: str, api_key: str, model: str) -> str:
             for m in (r.json() or {}).get("data") or []:
                 if m.get("id") == model:
                     disp = (m.get("display_name") or "").strip()
+                    # 上游已带「谷歌 3.8」品牌时尊重上游；否则用内置中文兜底，
+                    # 不再靠「名字里是否含 4 或 3.8」这类版本字符串判断。
                     if model in BUILTIN_MODEL_LABELS and (
-                        not disp or ("Gemini 4 Argon" in disp and "谷歌 4.0" not in disp) or ("Gemini 3.8" in disp and "谷歌 3.8" not in disp)
+                        not disp or "谷歌 3.8" not in disp
                     ):
                         disp = BUILTIN_MODEL_LABELS[model]
                     label = disp or model
