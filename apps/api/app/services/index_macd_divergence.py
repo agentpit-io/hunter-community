@@ -47,6 +47,25 @@ ALL_SIX_INDICES: tuple[str, ...] = (
 )
 SUPPORTED_PERIODS: tuple[str, ...] = ("5m", "15m", "30m", "60m", "1d", "1w")
 
+# 周期别名表（图表接口与扫描接口共用同一套归一规则）
+PERIOD_ALIASES: dict[str, str] = {
+    "5m": "5m", "m5": "5m", "5min": "5m", "5分钟": "5m",
+    "15m": "15m", "m15": "15m", "15min": "15m", "15分钟": "15m",
+    "30m": "30m", "m30": "30m", "30min": "30m", "30分钟": "30m",
+    "60m": "60m", "m60": "60m", "1h": "60m", "60min": "60m", "60分钟": "60m",
+    "1d": "1d", "day": "1d", "d": "1d", "daily": "1d", "日线": "1d",
+    "1w": "1w", "week": "1w", "w": "1w", "weekly": "1w", "周线": "1w",
+}
+
+# 图表接口 limit 边界（夹在 20..240，默认 120）
+CHART_MIN_LIMIT = 20
+CHART_MAX_LIMIT = 240
+CHART_DEFAULT_LIMIT = 120
+
+NEXT_GEAR_MAP: dict[str, str] = {
+    "5m": "15m", "15m": "30m", "30m": "60m", "60m": "1d", "1d": "1w", "1w": "月线大周期",
+}
+
 PERIOD_META: dict[str, dict[str, Any]] = {
     "5m": {
         "label": "5分钟",
@@ -1101,6 +1120,13 @@ def parse_indices_param(indices_param: str | list[str] | None) -> list[str]:
     return resolved or list(DEFAULT_THREE_INDICES)
 
 
+def normalize_single_period(period: str | None) -> str | None:
+    """把单个周期参数归一为标准周期键；未知周期返回 None。"""
+    if period is None:
+        return None
+    return PERIOD_ALIASES.get(str(period).strip().lower())
+
+
 def parse_periods_param(periods_param: str | list[str] | None) -> list[str]:
     """解析 periods 参数：默认返回 5m,15m,30m,60m,1d,1w。"""
     if not periods_param:
@@ -1113,14 +1139,7 @@ def parse_periods_param(periods_param: str | list[str] | None) -> list[str]:
             return list(SUPPORTED_PERIODS)
         tokens = [t.strip() for t in re.split(r"[,，;；\s]+", raw) if t.strip()]
 
-    alias_map = {
-        "5m": "5m", "m5": "5m", "5min": "5m", "5分钟": "5m",
-        "15m": "15m", "m15": "15m", "15min": "15m", "15分钟": "15m",
-        "30m": "30m", "m30": "30m", "30min": "30m", "30分钟": "30m",
-        "60m": "60m", "m60": "60m", "1h": "60m", "60min": "60m", "60分钟": "60m",
-        "1d": "1d", "day": "1d", "d": "1d", "daily": "1d", "日线": "1d",
-        "1w": "1w", "week": "1w", "w": "1w", "weekly": "1w", "周线": "1w",
-    }
+    alias_map = PERIOD_ALIASES
     resolved: list[str] = []
     for t in tokens:
         std_p = alias_map.get(t)
@@ -1128,6 +1147,373 @@ def parse_periods_param(periods_param: str | list[str] | None) -> list[str]:
             resolved.append(std_p)
     resolved.sort(key=lambda p: PERIOD_META[p]["gear_order"])
     return resolved or list(SUPPORTED_PERIODS)
+
+
+def _fmt_num(v: Any, digits: int = 2) -> str:
+    """把可空数值格式化为展示字符串；拿不到一律返回 `—`（绝不 0 填充）。"""
+    if v is None:
+        return "—"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if f != f:  # NaN
+        return "—"
+    text = f"{f:.{max(0, digits)}f}"
+    return text
+
+
+def _last_macd_cross(difs: list[float], deas: list[float]) -> tuple[int | None, str]:
+    """返回最后一次 DIF/DEA 交叉的位置与类型（golden=金叉 / dead=死叉 / none=无）。"""
+    cross_idx: int | None = None
+    cross_type = "none"
+    for i in range(1, min(len(difs), len(deas))):
+        prev_diff = difs[i - 1] - deas[i - 1]
+        cur_diff = difs[i] - deas[i]
+        if prev_diff <= 0 < cur_diff:
+            cross_idx, cross_type = i, "golden"
+        elif prev_diff >= 0 > cur_diff:
+            cross_idx, cross_type = i, "dead"
+    return cross_idx, cross_type
+
+
+def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: int = 120) -> dict[str, Any]:
+    """构建单指数单周期 K 线 + MACD 图表数据（供聊天富卡片使用）。
+
+    - 复用 `fetch_index_period_klines`（自带 TTL 缓存与三源主备）与 `compute_macd_series`。
+    - MACD 在**完整序列**上计算后再切最后 `limit` 根，避免 EMA 初始化偏移。
+    - P1/P2 与失效位复用 `analyze_period_macd_divergence`，黄金分割位复用 `compute_daily_confluence`。
+    - 任何字段拿不到返回 `None` / `—`，`bars` 为空时返回 `error: "no_data"`，严禁 0 填充。
+    """
+    meta = resolve_core_index(code)
+    if not meta:
+        return {
+            "ok": False,
+            "error": "unknown_index",
+            "message": f"未知指数代码：{code}",
+        }
+    std_code = meta["code"]
+    name = meta["name"]
+
+    try:
+        limit_i = int(limit)
+    except (TypeError, ValueError):
+        limit_i = CHART_DEFAULT_LIMIT
+    limit_i = max(CHART_MIN_LIMIT, min(CHART_MAX_LIMIT, limit_i))
+
+    std_period = normalize_single_period(period)
+    if not std_period:
+        return {
+            "ok": False,
+            "error": "unknown_period",
+            "code": std_code,
+            "name": name,
+            "period": period,
+            "message": f"不支持的周期：{period}",
+        }
+
+    pmeta = PERIOD_META[std_period]
+    fetched = fetch_index_period_klines(std_code, std_period, count=250)
+    if not fetched or not fetched.get("bars"):
+        return {
+            "ok": False,
+            "error": "no_data",
+            "code": std_code,
+            "name": name,
+            "period": std_period,
+            "period_label": pmeta["label"],
+            "source": (fetched or {}).get("source") or "—",
+            "message": "该周期数据源暂未返回",
+        }
+
+    full_bars: list[dict[str, Any]] = fetched["bars"]
+    closes = [float(b["close"]) for b in full_bars]
+    macd_full = compute_macd_series(closes)
+
+    # MACD 在完整序列上算完再切片；P1/P2/失效位复用现有判定
+    period_result = analyze_period_macd_divergence(full_bars, period=std_period)
+
+    daily_fetched = fetch_index_period_klines(std_code, "1d", count=250)
+    daily_bars = daily_fetched["bars"] if (daily_fetched and daily_fetched.get("bars")) else []
+    confluence = compute_daily_confluence(daily_bars, {std_period: period_result})
+    fib = confluence["fibonacci_retracement"]
+
+    start = max(0, len(full_bars) - limit_i)
+    window_bars = full_bars[start:]
+    bars_out = [
+        {
+            "t": b["time"],
+            "o": b["open"],
+            "h": b["high"],
+            "l": b["low"],
+            "c": b["close"],
+            "v": b.get("volume"),
+        }
+        for b in window_bars
+    ]
+    macd_out = {
+        "dif": [round(float(x), 4) for x in macd_full["dif"][start:]],
+        "dea": [round(float(x), 4) for x in macd_full["dea"][start:]],
+        "hist": [round(float(x), 4) for x in macd_full["macd_hist"][start:]],
+    }
+
+    cross_idx, cross_type = _last_macd_cross(macd_full["dif"], macd_full["dea"])
+    cross_time = full_bars[cross_idx]["time"] if cross_idx is not None else "—"
+
+    gear = summarize_gear_chain({std_period: period_result}, [std_period])
+
+    return {
+        "ok": True,
+        "code": std_code,
+        "name": name,
+        "period": std_period,
+        "period_label": pmeta["label"],
+        "source": fetched.get("source") or "—",
+        "bars": bars_out,
+        "macd": macd_out,
+        "markers": {
+            "p1": {
+                "t": period_result.get("p1_time") or "—",
+                "price": period_result.get("p1_price"),
+                "dif": period_result.get("p1_dif"),
+            },
+            "p2": {
+                "t": period_result.get("p2_time") or "—",
+                "price": period_result.get("p2_price"),
+                "dif": period_result.get("p2_dif"),
+            },
+            "cross": {"t": cross_time, "type": cross_type},
+        },
+        "levels": {
+            "fib_0382": fib.get("fib_0382"),
+            "fib_0500": fib.get("fib_0500"),
+            "fib_0618": fib.get("fib_0618"),
+            "swing_high": fib.get("swing_high"),
+            "swing_low": fib.get("swing_low"),
+            "invalidation": period_result.get("invalidation_price"),
+        },
+        "meta": {
+            "alert_level": gear.get("alert_level") or "NORMAL",
+            "direction": gear.get("direction") or "NEUTRAL",
+            "expected_duration": gear.get("expected_duration") or "—",
+        },
+    }
+
+
+def _build_render_hints(
+    items: list[dict[str, Any]],
+    target_periods: list[str],
+) -> dict[str, Any]:
+    """由扫描结果直出聊天卡片/正文文案（全部 Python 拼，模型只引用不改写）。"""
+    level_order = {"CRITICAL": 3, "WARNING": 2, "WATCH": 1, "NORMAL": 0}
+    core_rank = {"000001.SH": 3, "399006.SZ": 2, "000688.SH": 1}
+    status_short = {
+        "BULLISH_CONFIRMED": "底背离确认",
+        "BULLISH_BREWING": "底背离孕育",
+        "BEARISH_CONFIRMED": "顶背离确认",
+        "BEARISH_BREWING": "顶背离孕育",
+        "NEUTRAL_BULL": "常态多头",
+        "NEUTRAL_BEAR": "常态空头",
+        "UNAVAILABLE": "暂无数据",
+    }
+
+    confirmed: list[dict[str, Any]] = []
+    brewing: list[dict[str, Any]] = []
+    for it in items:
+        gd = it.get("gear_detail") or {}
+        for key, direction in (
+            ("bullish_confirmed_periods", "BULL"),
+            ("bearish_confirmed_periods", "BEAR"),
+        ):
+            for p in gd.get(key) or []:
+                info = (it.get("periods") or {}).get(p) or {}
+                confirmed.append({
+                    "it": it,
+                    "period": p,
+                    "direction": direction,
+                    "p2_time": info.get("p2_time") or "—",
+                })
+        for key, direction in (
+            ("bullish_brewing_periods", "BULL"),
+            ("bearish_brewing_periods", "BEAR"),
+        ):
+            for p in gd.get(key) or []:
+                brewing.append({"it": it, "period": p, "direction": direction})
+
+    bull_confirmed = [c for c in confirmed if c["direction"] == "BULL"]
+    bear_confirmed = [c for c in confirmed if c["direction"] == "BEAR"]
+    if bull_confirmed and not bear_confirmed:
+        signal_light = "GREEN"
+    elif bear_confirmed and not bull_confirmed:
+        signal_light = "RED"
+    else:
+        # 无确认、或多空确认并存（分化）统一黄色
+        signal_light = "YELLOW"
+
+    # 聚焦：最早触发确认 → 孕育中级别最高 → 预警等级最高
+    focus: dict[str, Any] | None = None
+    if confirmed:
+        ordered = sorted(
+            confirmed,
+            key=lambda c: (
+                1 if c["p2_time"] in ("", "—") else 0,
+                c["p2_time"],
+                -PERIOD_META[c["period"]]["gear_order"],
+            ),
+        )
+        focus = ordered[0]
+    elif brewing:
+        ordered = sorted(
+            brewing,
+            key=lambda c: (
+                -PERIOD_META[c["period"]]["gear_order"],
+                -level_order.get((c["it"].get("alert_level") or "NORMAL"), 0),
+                -core_rank.get(c["it"].get("code") or "", 0),
+            ),
+        )
+        focus = ordered[0]
+    elif items:
+        it0 = max(
+            items,
+            key=lambda x: (
+                level_order.get(x.get("alert_level") or "NORMAL", 0),
+                core_rank.get(x.get("code") or "", 0),
+            ),
+        )
+        fallback_period = (
+            it0.get("highest_resonance_period")
+            or ("60m" if "60m" in (it0.get("periods") or {}) else None)
+            or ("1d" if "1d" in (it0.get("periods") or {}) else None)
+            or (target_periods[0] if target_periods else "60m")
+        )
+        focus = {"it": it0, "period": fallback_period, "direction": "NONE", "p2_time": "—"}
+
+    if focus:
+        focus_it = focus["it"]
+        focus_period = focus["period"] if focus["period"] in PERIOD_META else "60m"
+    else:
+        focus_it = {}
+        focus_period = "60m"
+
+    focus_label = PERIOD_META[focus_period]["label"]
+    focus_name = focus_it.get("name") or "—"
+    focus_code = focus_it.get("code") or "—"
+    focus_dir = focus.get("direction") if focus else "NONE"
+    focus_info = ((focus_it.get("periods") or {}).get(focus_period) or {}) if focus_it else {}
+    fib = ((focus_it.get("confluence") or {}).get("fibonacci_retracement") or {}) if focus_it else {}
+    vol_side = ((focus_it.get("confluence") or {}).get("volume_and_side") or {}) if focus_it else {}
+
+    focus_status = focus_info.get("status") or ""
+    focus_confirmed = focus_status.endswith("CONFIRMED")
+    mixed_direction = bool(bull_confirmed and bear_confirmed)
+    focus_kind = "底" if focus_dir == "BULL" else "顶"
+    if mixed_direction:
+        headline = (
+            f"多空背离并存 · {focus_name} {focus_label}{focus_kind}背离"
+            f"{'确认' if focus_confirmed else '孕育'} · 分化对待"
+        )
+    elif focus_dir == "BULL":
+        headline = (
+            f"{focus_name} {focus_label}底背离确认 · 小齿轮向上传导"
+            if focus_confirmed
+            else f"{focus_name} {focus_label}底背离孕育 · 等待确认"
+        )
+    elif focus_dir == "BEAR":
+        headline = (
+            f"{focus_name} {focus_label}顶背离确认 · 谨防冲高回落"
+            if focus_confirmed
+            else f"{focus_name} {focus_label}顶背离孕育 · 等待确认"
+        )
+    else:
+        scope = "六大" if len(items) >= 6 else f"{len(items)}大"
+        headline = f"{scope}指数暂无多周期背离共振 · 耐心等待"
+
+    # 一句话：空间 + 左右侧 + 有效期（全部取自真值）
+    nearest_name = fib.get("nearest_level_name") or "—"
+    nearest_price = fib.get("nearest_level_price")
+    deviation = fib.get("deviation_pct")
+    if nearest_price is None:
+        space_short = "空间数据暂缺"
+    elif deviation is not None and abs(float(deviation)) <= 1.2:
+        space_short = f"贴近{nearest_name} {_fmt_num(nearest_price)}"
+    elif deviation is not None and abs(float(deviation)) <= 3.0:
+        space_short = f"临近{nearest_name} {_fmt_num(nearest_price)}"
+    else:
+        space_short = f"处于波段区间（距{nearest_name} {_fmt_num(deviation)}%）"
+    side_short = vol_side.get("trading_side") or "量能数据暂缺"
+    expected_duration = PERIOD_META[focus_period]["expected_duration"] if focus_dir in ("BULL", "BEAR") else "常态跟踪"
+    if focus_dir in ("BULL", "BEAR") or (focus and focus.get("direction") not in (None, "NONE")):
+        one_liner = f"{space_short}，{side_short}，先按{expected_duration}看"
+    else:
+        one_liner = "各周期暂无背离结构，先等小齿轮出现底背离金叉再谈升级"
+
+    # 3 个数字
+    vol_ratio = vol_side.get("volume_ratio")
+    if vol_ratio is None:
+        vol_value = "—"
+    elif float(vol_ratio) >= 1.15:
+        vol_value = "放大"
+    elif float(vol_ratio) >= 0.9:
+        vol_value = "温和"
+    else:
+        vol_value = "未放大"
+    metrics = [
+        {
+            "label": "最高级别",
+            "value": focus_label,
+            "note": status_short.get(focus_info.get("status"), "结构观察"),
+        },
+        {
+            "label": "最强指数",
+            "value": focus_name,
+            "note": "DIF 抬高" if focus_dir == "BULL" else ("DIF 走低" if focus_dir == "BEAR" else "结构观察"),
+        },
+        {
+            "label": "量能",
+            "value": vol_value,
+            "note": (vol_side.get("trading_side") or "—") if vol_ratio is not None else "日线量能暂缺",
+        },
+    ]
+
+    next_gear = NEXT_GEAR_MAP.get(focus_period, "更大周期")
+    next_label = PERIOD_META[next_gear]["label"] if next_gear in PERIOD_META else next_gear
+    if focus_dir == "BULL":
+        upgrade_condition = f"{focus_label} DIF 上穿 0 轴且{next_label}放量 → 升级{next_label}级别"
+    elif focus_dir == "BEAR":
+        upgrade_condition = f"{focus_label} DIF 下穿 0 轴且{next_label}放量 → 扩散至{next_label}级别"
+    else:
+        upgrade_condition = "等待 15m/30m 出现底背离金叉 → 逐步升级至更大周期"
+
+    inv_price = focus_info.get("invalidation_price")
+    inv_dif = focus_info.get("p2_dif")
+    if focus_dir == "BULL":
+        inv_text = (
+            f"跌破 {_fmt_num(inv_price)} 且 DIF 跌破 {_fmt_num(inv_dif, 3)} "
+            f"则本次底背离{'作废' if focus_confirmed else '结构失效'}"
+        )
+    elif focus_dir == "BEAR":
+        inv_text = (
+            f"突破 {_fmt_num(inv_price)} 且 DIF 突破 {_fmt_num(inv_dif, 3)} "
+            f"则本次顶背离{'作废' if focus_confirmed else '结构失效'}"
+        )
+    else:
+        inv_text = "暂无有效背离结构，不设失效位"
+    invalidation = {"price": inv_price, "dif": inv_dif, "text": inv_text}
+
+    chart_periods = [p for p in SUPPORTED_PERIODS if p in target_periods] or list(SUPPORTED_PERIODS)
+
+    return {
+        "signal_light": signal_light,
+        "headline": headline,
+        "one_liner": one_liner,
+        "focus_code": focus_code,
+        "focus_period": focus_period,
+        "expected_duration": expected_duration,
+        "metrics": metrics,
+        "upgrade_condition": upgrade_condition,
+        "invalidation": invalidation,
+        "chart_periods": chart_periods,
+    }
 
 
 def scan_index_macd_divergence(
@@ -1166,6 +1552,7 @@ def scan_index_macd_divergence(
         "indices_queried": target_indices,
         "periods_queried": target_periods,
         "overall_alert_level": highest_alert,
+        "render_hints": _build_render_hints(items, target_periods),
         "market_sync_summary": {
             "bottom_divergence_indices": bull_indices,
             "top_divergence_indices": bear_indices,
@@ -1350,35 +1737,92 @@ def build_index_macd_alerts(include_watch: bool = True) -> dict[str, Any]:
 
 
 def format_truth_context_for_llm(indices: str | list[str] | None = "all") -> str:
-    """生成注入到聊天大模型上下文中的六大指数多周期 MACD 确定性真值表，严禁大模型心算或编造数字。"""
+    """生成注入聊天大模型的「结论优先」确定性真值文本（≤ 1500 字符）。
+
+    旧版把 6 指数 × 6 周期逐格展开（约 7000 字符），模型倾向于整段复述。
+    新版只给结论、有信号指数各一行、聚焦指数详情与末尾硬约束；逐格数字
+    仍由工具返回的 render_hints 携带，正文一律禁止复述。
+    """
     data = scan_index_macd_divergence(indices=indices, periods=["5m", "15m", "30m", "60m", "1d", "1w"])
-    lines = [
-        "【系统强制注入：六大核心大盘指数多周期 MACD 顶底背离与时空共振确定性真值表】",
-        f"- 扫描时间：{data['scan_time']}（数据源：真实公开行情 K 线确定性计算）",
-        f"- 全市场同步诊断：{data['market_sync_summary']['multi_index_resonance_score']}",
-        "- 铁律：以下所有指数点位、涨跌幅、DIF/DEA/MACD柱、波峰波谷 P1/P2、黄金分割位、斐波那契时间窗与量比均为 Python 真实算出。你必须 100% 原样引用以下数字，严禁心算或编造任何数字！若某字段为 None 或 —，必须如实输出 —！",
-        "",
+    items = data.get("indices") or []
+    hints = data.get("render_hints") or {}
+    status_short = {
+        "BULLISH_CONFIRMED": "底背离确认",
+        "BULLISH_BREWING": "底背离孕育",
+        "BEARISH_CONFIRMED": "顶背离确认",
+        "BEARISH_BREWING": "顶背离孕育",
+        "NEUTRAL_BULL": "常态多头",
+        "NEUTRAL_BEAR": "常态空头",
+        "UNAVAILABLE": "暂无数据",
+    }
+    light_cn = {"GREEN": "🟢机会观察", "RED": "🔴风险防范", "YELLOW": "🟡耐心等待"}.get(
+        hints.get("signal_light") or "", "🟡耐心等待"
+    )
+
+    header = [
+        "【结论优先真值 · 大盘多周期MACD背离】",
+        f"- 扫描时间：{data.get('scan_time') or '—'}（真实K线确定性计算）",
+        f"- 全市场：{(data.get('market_sync_summary') or {}).get('multi_index_resonance_score') or '—'}",
+        f"- 信号灯：{light_cn} | {hints.get('headline') or '—'}",
+        f"- 操作口径：{hints.get('one_liner') or '—'}",
+        f"- 有效期：{hints.get('expected_duration') or '—'} | 升级条件：{hints.get('upgrade_condition') or '—'}",
+        "- 扫描范围：" + "、".join(f"{it['name']} ({it['code']})" for it in items),
     ]
-    for it in data["indices"]:
-        fib = it["confluence"]["fibonacci_retracement"]
-        tw = it["confluence"]["fibonacci_time_window"]
-        vs = it["confluence"]["volume_and_side"]
-        lines.append(
-            f"### {it['name']} ({it['code']}) | 最新点位: {it['latest_price']} ({it['change_pct']}%) | 预警等级: {it['alert_level']} | 齿轮诊断: {it['gear_chain_summary']}"
+
+    signal_lines: list[str] = []
+    no_signal: list[str] = []
+    for it in items:
+        gd = it.get("gear_detail") or {}
+        active = (
+            (gd.get("bullish_confirmed_periods") or [])
+            + (gd.get("bearish_confirmed_periods") or [])
+            + (gd.get("bullish_brewing_periods") or [])
+            + (gd.get("bearish_brewing_periods") or [])
         )
-        lines.append(
-            f"- 黄金分割空间(近90日高点 {fib['swing_high']} / 低点 {fib['swing_low']}): 0.382位={fib['fib_0382']}, 0.500位={fib['fib_0500']}, 0.618位={fib['fib_0618']} | {fib['space_verdict']}"
+        if not active:
+            no_signal.append(f"{it['name']} ({it['code']})")
+            continue
+        p = max(active, key=lambda x: PERIOD_META[x]["gear_order"])
+        info = (it.get("periods") or {}).get(p) or {}
+        sig_cn = status_short.get(info.get("status"), "状态未知")
+        signal_lines.append(
+            f"- {it['name']} ({it['code']}) {PERIOD_META[p]['label']}{sig_cn} | "
+            f"DIF {_fmt_num(info.get('dif'), 3)} | "
+            f"P1 {_fmt_num(info.get('p1_price'))}/DIF {_fmt_num(info.get('p1_dif'), 3)} → "
+            f"P2 {_fmt_num(info.get('p2_price'))}/DIF {_fmt_num(info.get('p2_dif'), 3)} | "
+            f"失效位 {_fmt_num(info.get('invalidation_price'))}"
         )
-        lines.append(f"- 斐波那契时间窗: {tw['time_verdict']}")
-        lines.append(f"- 量能与左右侧: 日线量比={vs['volume_ratio']} | 定性={vs['trading_side']} | {vs['position_cap']}")
-        for p_key in ("5m", "15m", "30m", "60m", "1d", "1w"):
-            p = it["periods"].get(p_key) or {}
-            lines.append(
-                f"  * [{p.get('period_label', p_key)}] 状态={p.get('status_label')} ({p.get('status')}) | "
-                f"close={p.get('close')}, DIF={p.get('dif')}, DEA={p.get('dea')}, MACD柱={p.get('macd_hist')} | "
-                f"交叉={p.get('cross_state')} | P1({p.get('p1_time')}): 点位={p.get('p1_price')}, DIF={p.get('p1_dif')} -> "
-                f"P2({p.get('p2_time')}): 点位={p.get('p2_price')}, DIF={p.get('p2_dif')} | "
-                f"有效期={p.get('expected_duration')} | 失效防守位={p.get('invalidation_price')}"
-            )
-        lines.append("")
-    return "\n".join(lines)
+
+    no_signal_line = "- 无信号：" + ("、".join(no_signal) if no_signal else "无")
+
+    focus_code = hints.get("focus_code")
+    focus_period = hints.get("focus_period") or "60m"
+    focus_item = next((it for it in items if it.get("code") == focus_code), None)
+    focus_label = PERIOD_META.get(focus_period, {}).get("label", focus_period)
+    finfo = ((focus_item or {}).get("periods") or {}).get(focus_period) or {}
+    focus_lines = [
+        f"- 聚焦：{focus_item['name'] if focus_item else '—'} ({focus_code or '—'}) {focus_label} | "
+        f"P1 {_fmt_num(finfo.get('p1_price'))}/DIF {_fmt_num(finfo.get('p1_dif'), 3)} → "
+        f"P2 {_fmt_num(finfo.get('p2_price'))}/DIF {_fmt_num(finfo.get('p2_dif'), 3)} | "
+        f"失效位 {_fmt_num(finfo.get('invalidation_price'))}",
+    ]
+    if focus_item:
+        vol_side = ((focus_item.get("confluence") or {}).get("volume_and_side") or {})
+        focus_lines.append(
+            f"- 量能：日线量比 {_fmt_num(vol_side.get('volume_ratio'))} | {vol_side.get('trading_side') or '—'}"
+        )
+
+    suffix = "- 硬约束：正文≤200字；禁止复述本表；数字只引用 render_hints；无数据写—。"
+    tail = [no_signal_line] + focus_lines + [suffix]
+
+    # 逐行收缩，保证总长度 ≤ 1500 字符（优先保留结论、聚焦与硬约束）
+    for n in range(len(signal_lines), -1, -1):
+        body = list(signal_lines[:n])
+        if n < len(signal_lines):
+            body.append(f"- 其余 {len(signal_lines) - n} 个有信号指数详见 render_hints")
+        text = "\n".join(header + body + tail)
+        if len(text) <= 1500:
+            return text
+    # 理论上不会走到这里；兜底仍保证硬约束在末尾
+    return "\n".join(header + tail)
+

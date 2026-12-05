@@ -29,6 +29,7 @@ from app.services.expert_trading_record_exporter import (
 )
 from app.services.index_macd_divergence import (
     build_index_macd_alerts,
+    build_index_macd_chart,
     format_truth_context_for_llm,
     scan_index_macd_divergence,
 )
@@ -93,6 +94,17 @@ async def get_index_macd_divergence_llm_context(
         "skill_id": "hunter_index_macd_divergence_alert",
         "truth_context": truth_text,
     }
+
+
+@router.get("/market/index-macd-divergence/chart")
+@router.get("/v1/market/index-macd-divergence/chart")
+async def get_index_macd_divergence_chart(
+    code: str = Query(default="000001.SH", description="指数代码，如 000001.SH / 399006.SZ"),
+    period: str = Query(default="60m", description="周期：5m/15m/30m/60m/1d/1w"),
+    limit: int = Query(default=120, description="K 线根数，服务端夹在 20..240"),
+):
+    """返回单指数单周期 K 线 + MACD 图表数据，供聊天富卡片渲染（不含模型上下文）。"""
+    return await run_in_threadpool(build_index_macd_chart, code, period, limit)
 
 
 # ─────────────────────────────────────────────────────────────────────
