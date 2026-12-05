@@ -3,6 +3,27 @@
 All notable changes to HunterCode · Community Edition follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.5] - 2026-12-05
+
+> **正式版 · 模型全线统一为谷歌 3.8、聊天侧栏能力面板 0ms 秒开，并集中修复 Kronos 预测 K 线、文件上传与专家复盘导出等问题。**
+
+### 修复
+
+- **Kronos 预测 K 线修复**：补齐上游返回缺失的 `history` / `last_close` / `last_date` / `name` 字段，消除 `last_close` 回退为 1 导致预测 K 线被裁平的缺陷。
+- **文件上传放行**：服务端允许上传 `.log` 与图片文件，并支持日志文本解析，聊天文件入口不再误拒。
+- **侧栏能力面板 0ms 秒开**：后端为 `/api/chat/skills`、`/api/v1/skills` 增加进程级内存缓存与预序列化响应，前端加入内置首屏预设与内存 / localStorage SWR 缓存预热；双列胶囊布局改用 `minmax(0,1fr)` 防止横向溢出截断，常用技能与精选分类直展。
+- **专家复盘导出 Skill**：提示词调整为每日报告总结，并更新研报品牌文案。
+
+### 能力库
+
+- **能力抽屉并入内置工具**：聊天侧栏 SkillPanel 同时拉取 `/catalog/toolbox`，把可选用且带 `prompt_tpl` 的内置工具以「🔧」前缀并入同一抽屉，沿用现有用途分组；接口失败时自动降级为只显示 SKILL。
+- **「应用工具」入口统一**：合并后的工具详情与旧工具箱 ToolDetail 均提供「应用工具」主按钮，一键以模板开启新对话；空模板不显示入口，并附占位符提示。
+
+### 模型
+
+- **默认模型切换为谷歌 3.8**：全线默认大模型切换为 `gemini-3.8-flash`，开源终端彻底移除 Gemini 4 模型选项，保留 `gemini-4-argon` 历史别名兼容。
+- **展示名与兜底统一**：模型选择器、设置页展示名统一为「谷歌 3.8」，重构三段式展示名兜底逻辑，不再依赖名称中的版本字符串；`hunter-deep` 兜底标签改为「深度推理」，并补充前后端单测。
+
 ## [3.5.4] - 2026-11-29
 
 > **正式版 · 新增猎启（Hunter Start）投研系列、大盘多周期 MACD 顶底背离共振哨兵、实战专家交易观点全记录 PDF/HTML 导出等 4 项内置 Skill 与 AtomCode Daemon 冷启动自愈加固。**
