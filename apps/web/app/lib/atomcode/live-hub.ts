@@ -16,6 +16,7 @@
 import { daemonFetch, mcpAllConnected, mcpStatus, openLiveStream } from './daemon.ts'
 import { TurnProjector, type OcEvent } from './events.ts'
 import { guardText, langGuardEnabled } from './lang.ts'
+import { reportUsage } from './usage-report.ts'
 
 interface Subscriber {
   /** 这个浏览器连接能看哪些会话；null = 不限（单用户部署） */
@@ -32,6 +33,9 @@ interface HubState {
   turnChain: Promise<unknown>
   snapshotWaiters: Array<() => void>
   mcpWarned: boolean
+  /** 本轮 daemon 上报的 provider / model（`runtime_info` 事件），用于用量归属。 */
+  provider: string
+  model: string
 }
 
 // Next 在 dev 下会重载模块；挂 globalThis 保证进程里只有一个 hub。
@@ -45,6 +49,8 @@ const state: HubState = g.__hcaLiveHub || (g.__hcaLiveHub = {
   turnChain: Promise.resolve(),
   snapshotWaiters: [],
   mcpWarned: false,
+  provider: '',
+  model: '',
 } as HubState)
 
 // ── 订阅 ────────────────────────────────────────────────────
@@ -132,6 +138,29 @@ function handleLiveEvent(ev: any): void {
     state.snapshotWaiters = []
     for (const w of waiters) w()
     return
+  }
+
+  // 本轮实际使用的 provider / model —— done 事件本身不带，靠 runtime_info 记下来。
+  if (t === 'runtime_info') {
+    if (ev?.provider) state.provider = String(ev.provider)
+    if (ev?.model) state.model = String(ev.model)
+    return
+  }
+
+  // 对话用量旁路上报（P0）。**不 await、不阻塞**：写库失败只记日志，绝不影响聊天。
+  // done.stats 是上游真实返回的 usage，source=daemon，estimated=false。
+  if (t === 'done') {
+    const sid = String(ev?.session_id || state.bound || '')
+    const stats = ev?.stats
+    if (sid && stats && typeof stats === 'object') {
+      reportUsage({
+        session_id: sid,
+        stats,
+        provider: state.provider,
+        model: state.model,
+        stop_reason: String(ev?.stop_reason || ''),
+      })
+    }
   }
 
   // 审批类事件由 hub 自己应答，不进投影（设计文档 §8）
