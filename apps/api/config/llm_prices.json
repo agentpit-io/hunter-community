@@ -1,0 +1,98 @@
+{
+  "_readme": [
+    "模型单价表（美元 / 1,000,000 token）。数据来自厂商官方定价页面，人工核对日期见 checked_at。",
+    "",
+    "红线：**只写查得到的官方报价，查不到就写 null。**",
+    "null 的模型在看板上只出 token 数、金额列显示「—」，",
+    "禁止拿别的模型的价去估 —— 估出来的数字会被当成事实引用。",
+    "",
+    "input = 输入 token 单价，output = 输出 token 单价。",
+    "cached token 的折扣 P0 不处理：按普通输入价计，页面注明「未计缓存折扣」。"
+  ],
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "checked_at": "2026-09-19",
+  "checked_by": "人工核对 ai.google.dev/gemini-api/docs/pricing 官方页面",
+  "models": {
+    "gemini-3.8-flash": {
+      "input_per_1m": 0.75,
+      "output_per_1m": 3.75,
+      "currency": "USD",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "checked_at": "2026-09-19",
+      "note": "优惠价，官方原文：input $0.75 / output $3.75 through December 31, 2026。含 thinking token。",
+      "scheduled_change": {
+        "effective_from": "2027-01-01",
+        "input_per_1m": 1.5,
+        "output_per_1m": 7.5,
+        "note": "官方原文：$1.50 / $7.50 starting January 1, 2027。"
+      }
+    },
+    "gemini-3.1-pro-preview": {
+      "input_per_1m": 2.0,
+      "output_per_1m": 12.0,
+      "currency": "USD",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "checked_at": "2026-09-19",
+      "note": "官方按提示长度分档：prompt ≤ 200k 时 input $2.00 / output $12.00。含 thinking token。",
+      "tiers": [
+        { "prompt_tokens_lte": 200000, "input_per_1m": 2.0, "output_per_1m": 12.0 },
+        { "prompt_tokens_gt": 200000, "input_per_1m": 4.0, "output_per_1m": 18.0 }
+      ],
+      "tier_note": "P0 只使用第一档（≤200k）单价；超过 200k 的请求不套用第二档，避免猜错。"
+    },
+    "hunter-chat": {
+      "input_per_1m": null,
+      "output_per_1m": null,
+      "currency": "USD",
+      "source_url": null,
+      "checked_at": "2026-09-19",
+      "note": "网关别名，不是可查价的上游真模型。没有官方单价，按规矩留 null。"
+    },
+    "hunter-deep": {
+      "input_per_1m": null,
+      "output_per_1m": null,
+      "currency": "USD",
+      "source_url": null,
+      "checked_at": "2026-09-19",
+      "note": "网关别名，不是可查价的上游真模型。没有官方单价，按规矩留 null。"
+    },
+    "deepseek-v4-pro": {
+      "input_per_1m": null,
+      "output_per_1m": null,
+      "currency": "USD",
+      "source_url": null,
+      "checked_at": null,
+      "note": "未核对到官方定价页面，留 null。用户可在「模型设置 → 价格」里自行填写。"
+    },
+    "qwen3.8-max": {
+      "input_per_1m": null,
+      "output_per_1m": null,
+      "currency": "USD",
+      "source_url": null,
+      "checked_at": null,
+      "note": "经 AIHubMix 网关，未核对到官方单价，留 null。"
+    },
+    "claude-sonnet-5": {
+      "input_per_1m": null,
+      "output_per_1m": null,
+      "currency": "USD",
+      "source_url": null,
+      "checked_at": null,
+      "note": "经 AIHubMix 网关，未核对到官方单价，留 null。"
+    },
+    "gemini-3.5-flash": {
+      "input_per_1m": null,
+      "output_per_1m": null,
+      "currency": "USD",
+      "source_url": null,
+      "checked_at": null,
+      "note": "未核对到该版本的官方单价，留 null；不要用 gemini-3.8-flash 的价替代。"
+    }
+  },
+  "aliases": {
+    "_readme": "网关别名 → 默认上游真模型。只用于说明，不用来给 null 补价。",
+    "hunter-chat": "gemini-3.8-flash",
+    "hunter-deep": "gemini-3.1-pro-preview"
+  }
+}

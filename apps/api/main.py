@@ -84,6 +84,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("[boot] init_db failed (service will run but table-backed features may 500): {}", e)
 
+    # 用量事件表（幂等 · 服务内部也会懒建，这里提前建好让首条 done.stats 不额外等 DDL）
+    try:
+        from app.services import llm_usage as _llm_usage
+        _llm_usage.ensure_table()
+    except Exception as e:  # noqa: BLE001 — 建表失败不该挡住启动
+        logger.warning("[boot] llm_usage.ensure_table failed: {}", e)
+
     # ─── L04 · 策略登记表：把内置策略登记进去（幂等，`ON CONFLICT DO NOTHING`）───
     # 迁移 0049 已建表（api 启动时 `app.migrate` 自动跑）；这里只把内置定义补登一次，
     # 让 `strategy.get` / `active` 一启动就有可解析的版本。失败只记 warning（读路径会自愈）。
@@ -439,6 +446,12 @@ app.include_router(internal_runtime_router.router, prefix="/api")
 # 中间件放行,真正的鉴权在每个 handler 的 `_guard`。
 from app.routers import setup as setup_router
 app.include_router(setup_router.router, prefix="/api")
+
+# ── 模型与用量 · 用量事件表 / 看板接口 / 对话 done.stats 内部写入 ──
+# `/api/usage/*` 走 JWT；`/api/internal/llm-usage/*` 走 HUNTER_INTERNAL_KEY。
+from app.routers import llm_usage as llm_usage_router
+app.include_router(llm_usage_router.router, prefix="/api")
+app.include_router(llm_usage_router.internal_router, prefix="/api")
 
 # ── 用户画像与记忆体 + admin 用户洞察后台 ──
 # ── 平台 key 门控 · 开源版解锁全部工具与 SKILL ──
