@@ -10,6 +10,7 @@ import PortfolioRebalanceCard from './tool_cards/PortfolioRebalanceCard'
 import PortfolioStressCard from './tool_cards/PortfolioStressCard'
 import RiskProfileCard from './tool_cards/RiskProfileCard'
 import UziDeepAnalysisCard from './tool_cards/UziDeepAnalysisCard'
+import IndexMacdDivergenceCard from './tool_cards/IndexMacdDivergenceCard'
 import { parseToolOutput } from './tool_cards/shared'
 
 const RICH_CARD_TOOLS = new Set([
@@ -20,6 +21,8 @@ const RICH_CARD_TOOLS = new Set([
   'portfolio_stress',
   'update_risk_profile',
   'stock_deep_analysis',   // Sprint 3 P2 · UZI 深度分析
+  'index_macd_divergence_scan',          // 大盘多周期 MACD 背离哨兵
+  'broker_index_macd_divergence_scan',   // MCP 前缀防御性登记
 ])
 
 /**
@@ -37,7 +40,7 @@ const RICH_CARD_TOOLS = new Set([
 function normalizeToolName(name: string): string {
   const mcp = /^mcp__([^_].*?)__(.+)$/.exec(name)
   if (mcp) name = `${mcp[1]}_${mcp[2]}`
-  for (const prefix of ['watchlist_', 'portfolio_', 'uzi_']) {
+  for (const prefix of ['watchlist_', 'portfolio_', 'uzi_', 'broker_', 'index_']) {
     if (name.startsWith(prefix)) {
       const rest = name.slice(prefix.length)
       if (RICH_CARD_TOOLS.has(rest)) return rest
@@ -54,6 +57,7 @@ const SKILL_BADGES: Array<{ match: (n: string) => boolean; badge: SkillBadge }> 
                                                      badge: { label: 'UZI',    color: '#7C4A22', bg: '#F6EEE7' } },
   { match: (n) => n.startsWith('watchlist_'),        badge: { label: '自选股', color: '#1d4ed8', bg: '#eff6ff' } },
   { match: (n) => n.startsWith('portfolio_'),        badge: { label: '持仓',   color: '#3F6B40', bg: '#EAF3EB' } },
+  { match: (n) => n.includes('index_macd_divergence'), badge: { label: '大盘背离', color: '#B06A32', bg: '#F6EEE7' } },
   { match: (n) => n.startsWith('truesource_'),       badge: { label: '数据源', color: '#525252', bg: '#f5f5f4' } },
 ]
 function pickSkillBadge(toolName: string): SkillBadge | null {
@@ -97,6 +101,7 @@ function tryRenderRichCard(part: MessagePartTool, turnText?: string): React.Reac
       case 'portfolio_stress':   return <PortfolioStressCard data={data} />
       case 'update_risk_profile':return <RiskProfileCard data={data} />
       case 'stock_deep_analysis':return <UziDeepAnalysisCard data={data} turnText={turnText} />
+      case 'index_macd_divergence_scan': return <IndexMacdDivergenceCard data={data} />
     }
   } catch (e) {
     console.error('[ToolCallCard] rich card render failed:', part.tool, e)
