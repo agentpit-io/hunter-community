@@ -3,6 +3,33 @@
 All notable changes to HunterCode · Community Edition follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.6] - 2026-12-05
+
+> **正式版 · 新增顶部「模型与用量」独立入口：一个页面里既能看/改模型配置，也能看每日真实消耗、趋势、模型明细与按会话聚合的费用（人民币折算）。**
+
+### 新增
+
+- **顶部「模型与用量」入口**：桌面一级导航直达 `/model-center`；窄屏显示短名，避免顶栏横向溢出。
+- **模型设置页签**：复用现有 `/api/setup/*` —— 服务商预设、地址 / 模型 / key、三项真实检测（连通 / 对话 / 工具调用）、保存后热生效；环境变量锁定时只读，并逐项写明锁定来源与原因。
+- **用量事件表 `llm_usage_event`**：统一的对话用量事实表，含 user / session / task / source / provider / model / tokens / duration / status / estimated / request_id / meta；按用户、会话、任务建索引，`request_id` 部分唯一索引做重放去重。
+- **对话 `done.stats` 落库**：AtomCode daemon 的 `done` 事件由 web BFF 旁路解析，异步上报 `/api/internal/llm-usage/event`；不 await、不缓存、不改事件顺序，写库失败只记日志，绝不影响聊天。
+- **用量与费用页签**：今日概览（费用 ¥ / $、请求数、输入/输出 Token、估算占比）、7 / 30 天趋势（柱=费用、线=Token，ECharts）、模型明细、一级任务聚合（P0：一个会话 = 一个任务）与会话事件明细。
+- **人民币折算与三分法**：逐条按「当时模型单价 × Token」求和后乘配置汇率；用户自填单价优先于内置表；没有单价时金额显示「—」而不是 0；`estimated=true` 标「估算」并计入估算占比；汇率固定显示 `7.20 · as_of 日期 · 可配置`。
+- **单价表 `apps/api/config/llm_prices.json`**：只收录查得到的官方报价（附来源与核对日期），查不到写 `null`；cached token 折扣 P0 未处理，页面注明「按普通输入价计」。
+- **用户隔离**：所有查询强制按当前用户过滤，管理员显式 `all=1` 才能看全量；会话归属复用 `chat_session_owner`。
+- **时区**：按 `Asia/Shanghai` 切日，23:59 与 00:01 的请求分属两天。
+
+### 测试
+
+- `apps/api/tests/test_llm_usage.py`：覆盖金额计算、未知单价、估算标记、用户隔离、上海时区按天边界、重放去重、无归属不落库。
+- `pnpm exec tsc --noEmit` 与 `pnpm build` 通过；`node --test tests/atomcode.test.ts` 54 项通过。
+
+### 已知限制
+
+- 流式中断导致 `done` 事件丢失时会少记一笔（P0 未做会话结束补录）。
+- cached token 折扣未计，金额可能略高于按缓存折扣的实际账单。
+- 内置单价表没有覆盖的模型显示「—」，需用户在模型设置页自行填写单价。
+
 ## [3.5.5] - 2026-12-05
 
 > **正式版 · 模型全线统一为谷歌 3.8、聊天侧栏能力面板 0ms 秒开，并集中修复 Kronos 预测 K 线、文件上传与专家复盘导出等问题。**
