@@ -4,6 +4,7 @@ import { ChevronDown, Sparkles, Check } from 'lucide-react'
 import { HUNTER } from '../../lib/hunter-theme'
 import {
   formatModelDisplayName,
+  isBuiltinGeminiModel,
   listAgents,
   listProviders,
   type AgentInfo,
@@ -180,10 +181,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
   const flat: FlatModel[] = []
   providers.forEach((p) => {
     Object.entries(p.models)
-      .filter(([mid, m]) => {
-        const d = (m.name || mid).toLowerCase()
-        return !mid.includes('4-argon') && !mid.includes('gemini-4') && !d.includes('4.0') && !d.includes('4 argon')
-      })
+      .filter(([mid]) => !mid.includes('4-argon') && !mid.includes('gemini-4'))
       .forEach(([mid, m]) => {
         flat.push({
           providerID: p.id,
@@ -203,11 +201,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
     (rawMid ? formatModelDisplayName(rawPid, rawMid, rawMid) : '') ||
     '选模型'
 
-  const isCurGemini38 =
-    rawMid === 'hunter-chat' ||
-    rawMid === 'hunter-deep' ||
-    rawMid === 'gemini-3.8-flash' ||
-    label.includes('Gemini 3.8')
+  const isCurGemini38 = isBuiltinGeminiModel(rawMid)
 
   return (
     <div ref={ref} style={{ position: 'relative' }}>
@@ -216,7 +210,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
         onClick={() => setOpen(!open)}
         title={
           isCurGemini38
-            ? '底层模型：Google Gemini 3.8 Flash（谷歌 3.8 极速模型 · 100 万上下文）'
+            ? '底层模型：Google Gemini 3.8（谷歌 3.8 旗舰推理 · 100 万上下文）'
             : '切换 model'
         }
         style={{
@@ -280,18 +274,11 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
                 {p.name}
               </div>
               {Object.entries(p.models)
-                .filter(([mid, m]) => {
-                  const d = (m.name || mid).toLowerCase()
-                  return !mid.includes('4-argon') && !mid.includes('gemini-4') && !d.includes('4.0') && !d.includes('4 argon')
-                })
+                .filter(([mid]) => !mid.includes('4-argon') && !mid.includes('gemini-4'))
                 .map(([mid, m]) => {
                 const isCur = `${p.id}/${mid}` === currentKey
                 const disp = formatModelDisplayName(p.id, mid, m.name)
-                const isGemini38 =
-                  mid === 'hunter-chat' ||
-                  mid === 'hunter-deep' ||
-                  mid === 'gemini-3.8-flash' ||
-                  disp.includes('Gemini 3.8')
+                const isGemini38 = isBuiltinGeminiModel(mid)
                 return (
                   <button
                     key={mid}
@@ -300,7 +287,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
                       onChange(p.id, mid, disp)
                       setOpen(false)
                     }}
-                    title={isGemini38 ? '底层模型：Google Gemini 3.8 Flash（谷歌 3.8 极速模型 · 100 万上下文）' : disp}
+                    title={isGemini38 ? '底层模型：Google Gemini 3.8（谷歌 3.8 旗舰推理 · 100 万上下文）' : disp}
                     style={{
                       width: '100%',
                       padding: '8px 12px',
@@ -327,7 +314,7 @@ export function ModelPicker({ value, onChange }: ModelPickerProps) {
                       <div style={{ fontWeight: 600 }}>{disp}</div>
                       {isGemini38 && (
                         <div style={{ fontSize: 11, color: HUNTER.INK_F, marginTop: 2 }}>
-                          底层模型：Google Gemini 3.8 Flash（谷歌 3.8 极速模型 · 100 万上下文）
+                          底层模型：Google Gemini 3.8（谷歌 3.8 旗舰推理 · 100 万上下文）
                         </div>
                       )}
                     </div>

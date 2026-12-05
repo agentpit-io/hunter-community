@@ -195,27 +195,49 @@ const MANAGED_PROVIDER = 'hunter-llm'
 const providerOf = (key: string) => key.split('/')[0]
 const modelOf = (key: string) => key.split('/').slice(1).join('/')
 
+/** 内置网关模型标识 → 默认中文展示名。
+ *
+ *  `gemini-4-argon` 是上游仍在使用的**历史别名**，不能改成 `gemini-3.8-argon`
+ *  （网关会 404）；这里只把它映射成 3.8 的展示名，标识本身原样保留。
+ *  新增内置模型时在这里登记即可，展示逻辑不再依赖「名字里含 3.8 / 4.0」。 */
+const BUILTIN_MODEL_DISPLAY_NAMES: Record<string, string> = {
+  'hunter-chat': 'Hunter-Gemini 3.8（谷歌 3.8）',
+  'hunter-deep': 'Hunter-Gemini 3.8（谷歌 3.8 · 深度推理）',
+  'gemini-4-argon': 'Hunter-Gemini 3.8（谷歌 3.8）',
+  'gemini-3.8-flash': 'Gemini 3.8 Flash（谷歌 3.8）',
+}
+
+/** 上游有时把模型标识原样当 name 返回（`hunter-chat`、`gemini-4-argon`、`gemini-3.8-flash`）。 */
+function isRawModelIdentifier(name: string): boolean {
+  return /^[a-z0-9]+(?:[._/-][a-z0-9]+)*$/i.test(name.trim())
+}
+
+/** 只认「中文人话」为上游可透出的展示名：含中文，且不是原始标识。
+ *  旧版英文品牌名不含中文，会落到标识默认名。 */
+function isHumanReadableModelName(name: string): boolean {
+  return /[㐀-鿿]/.test(name) && !isRawModelIdentifier(name)
+}
+
+/** 是否为内置 Gemini 模型（选择器副标题等展示判断用）。 */
+export function isBuiltinGeminiModel(modelId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(BUILTIN_MODEL_DISPLAY_NAMES, modelId)
+}
+
 export function formatModelDisplayName(
   providerId: string,
   modelId: string,
   rawName?: string,
 ): string {
   const name = (rawName || '').trim()
-  if (modelId === 'hunter-chat') {
-    return 'Hunter-Gemini 3.8（谷歌 3.8）'
-  }
-  if (modelId === 'hunter-deep') {
-    return 'Hunter-Gemini 3.8（谷歌 3.8 · 深度推理）'
-  }
-  if (modelId === 'gemini-3.8-flash') {
-    if (!name || name === 'gemini-3.8-flash') {
-      return 'Gemini 3.8 Flash（谷歌 3.8）'
-    }
-    return name
-  }
-  if (modelId === 'gemini-4-argon' || modelId.includes('4-argon') || modelId.includes('gemini-4')) {
-    return 'Gemini 3.8 Flash（谷歌 3.8）'
-  }
+
+  // ① 上游已经返回中文人话 → 原样展示（通常比本地兜底更新）。
+  if (isHumanReadableModelName(name)) return name
+
+  // ② 内置模型标识 → 固定中文展示名（不依赖名字里是否含 3.8 / 4.0）。
+  const builtin = BUILTIN_MODEL_DISPLAY_NAMES[modelId]
+  if (builtin) return builtin
+
+  // ③ 其它模型（用户自带 key 等）→ 上游名 / 模型名。
   return name || modelId
 }
 

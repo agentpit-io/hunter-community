@@ -353,15 +353,14 @@ function LlmTab() {
     env: '环境变量(.env)', db: '向导写入(数据库)', none: '未配置',
   }
   const rawModel = llm.model || ''
+  // 只按模型标识判断，避免上游展示名文案一变（如含 4.0 / 3.8）这里就失灵。
   const isGemini38Model =
     rawModel === 'hunter-chat' ||
     rawModel === 'hunter-deep' ||
     rawModel === 'gemini-3.8-flash' ||
-    rawModel === 'gemini-4-argon' ||
-    String(llm.display_name || '').includes('Gemini 3.8') ||
-    String(llm.display_name || '').includes('Gemini 4 Argon')
+    rawModel === 'gemini-4-argon'
   const modelDisplay = isGemini38Model
-    ? `Hunter-Gemini 3.8（谷歌 3.8 · gemini-3.8-flash）`
+    ? 'Hunter-Gemini 3.8（谷歌 3.8 · gemini-4-argon）'
     : (llm.display_name || rawModel || '-')
 
   return (
