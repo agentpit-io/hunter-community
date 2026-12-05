@@ -309,8 +309,9 @@ function CapDetail({ item, onUse, onChanged, capGroups, onMoveCap }: {
 
       <Divider />
       <button onClick={() => onUse?.(item)} disabled={!item.prompt_tpl}
+              title="用这个工具开一个新对话"
               style={{ ...useBtnBig, opacity: item.prompt_tpl ? 1 : 0.4 }}>
-        在对话框里用它 →
+        应用工具
       </button>
 
       {/* 问题30:能力详情原来没有删除入口。
@@ -613,6 +614,24 @@ function ToolDetail({ item }: { item: ToolItem }) {
       {item.note && <Row label="备注" value={item.note} />}
       <Divider />
       <div style={{ fontSize: 11, color: HUNTER.SOFT }}>操作(Phase 2 上线): 试运行(样例参数) · 查看 schema</div>
+      {item.prompt_tpl && (
+        <div style={{ marginTop: 12 }}>
+          <button
+            onClick={() => {
+              window.location.href = `/chat?new=1&q=${encodeURIComponent(item.prompt_tpl)}`
+            }}
+            title="用这个工具开一个新对话"
+            style={useBtnBig}
+            onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = HUNTER.COPPER3 }}
+            onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = HUNTER.THEME }}
+          >
+            应用工具
+          </button>
+          <div style={{ fontSize: 11, color: HUNTER.SOFT, marginTop: 8, lineHeight: 1.65 }}>
+            会新开一个对话，并把这句话填进输入框；把 {'{股票}'} 换成你要的标的再发送
+          </div>
+        </div>
+      )}
     </div>
   )
 }
