@@ -3,6 +3,32 @@
 All notable changes to HunterCode · Community Edition follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.7] - 2026-12-05
+
+> **大盘背离哨兵 · 聊天输出精简 + 图表化（P0）：正文压到 200 字以内，结论卡与 K 线/MACD 主图交给聊天富卡片。**
+
+### 新增
+
+- **图表接口** `GET /api/market/index-macd-divergence/chart`（含 `/v1` 别名）：返回单指数单周期 K 线、MACD、P1/P2、黄金分割与失效位；`limit` 夹在 20..240，MACD 在完整序列上计算后切片；拿不到返回 `null` / `—`，`bars` 为空返回 `error: "no_data"`。
+- **扫描直出文案 `render_hints`**：信号灯、headline、one_liner、3 个 metrics、升级条件、失效条件与图表周期全部由 Python 拼接，模型只引用不改写。
+- **聊天富卡片 `IndexMacdDivergenceCard`**：结论条 → 3 个数字 → 6×6 背离矩阵 → K 线/MACD 主图；雷达与齿轮链默认折叠；ECharts 动态导入，加载骨架 / 错误灰块 / `—` 原因，不画假线、不补 0。
+- **工具分发**：`ToolCallCard` 注册 `index_macd_divergence_scan`，`normalizeToolName()` 兼容 `broker_` / `index_` / `mcp__` 前缀。
+
+### 变更
+
+- `format_truth_context_for_llm()` 改为结论优先，长度 ≤ 1500 字符，末尾附「正文≤200字；禁止复述本表；数字只引用 render_hints；无数据写—」硬约束。
+- `SKILL.md` 的 Step 2~5 合并为六行骨架，正文 ≤ 200 字，删除 6×6 大表与四维长表。
+
+### 测试
+
+- 新增 `apps/api/tests/test_index_macd_chart.py`：图表接口字段契约、空值口径、limit 边界、`render_hints` 字段齐全、`truth_context` 长度 ≤ 1500。
+- 相关 pytest 全过；`tsc --noEmit` 与 `next build` 通过。
+
+### 已知限制
+
+- 四维雷达分数由 `confluence` / `gear_detail` 的判定字段确定性映射（规则见组件注释），缺数据的轴显示 `—`。
+- 矩阵状态直接复用扫描结果；个别周期数据源缺失时显示 `—`，不补 0。
+
 ## [3.5.6] - 2026-12-05
 
 > **正式版 · 新增顶部「模型与用量」独立入口：一个页面里既能看/改模型配置，也能看每日真实消耗、趋势、模型明细与按会话聚合的费用（人民币折算）。**
