@@ -24,6 +24,7 @@ import {
   type SkillItem,
 } from '../lib/skillClient'
 import { getRecentSkills, trackSkillUsage } from '../lib/skillUsage'
+import { listToolbox, type ToolItem } from '../lib/catalogClient'
 
 // 顶部 8 张核心王牌技能默认顺序
 const CORE_FAVORITE_KEYS = [
@@ -109,9 +110,58 @@ const KEY_TO_SIDEBAR_GROUP: Record<string, SidebarGroupKey> = {
   trading_journal: '🎯 选股与组合',
 }
 
+// 内置工具(有 prompt_tpl 的)按用途并进同一个能力抽屉 · 名字前加 🔧 区分。
+// 工具的 `category` 是后端 `_22` 合并能力列表用的用途类目,这里映射到侧栏四类;
+// 先按工具 key 精确匹配,再退回类目 —— 不另立第五个分组。
+const TOOL_KEY_TO_SIDEBAR_GROUP: Record<string, SidebarGroupKey> = {
+  watchlist_stock_quickview: '⚡ 盘面与速查',
+  watchlist_stock_news: '⚡ 盘面与速查',
+  watchlist_watchlist_digest: '⚡ 盘面与速查',
+  watchlist_watchlist_add: '🎯 选股与组合',
+  hunter_cap_kpred: '⚡ 盘面与速查',
+  hunter_cap_truesource_brief: '⚡ 盘面与速查',
+  hunter_cap_truesource_scout: '🛡️ 排雷与风控',
+  portfolio_portfolio_stress: '🛡️ 排雷与风控',
+  hunter_user_list_my_sources: '🛡️ 排雷与风控',
+}
+
+const TOOL_CATEGORY_TO_SIDEBAR_GROUP: Record<string, SidebarGroupKey> = {
+  '行情与资讯': '⚡ 盘面与速查',
+  '事件与筛选': '⚡ 盘面与速查',
+  '组合级': '🎯 选股与组合',
+  '投研报告': '🧭 深度投研与估值',
+  '接入与自查': '🛡️ 排雷与风控',
+}
+
+/** 把一个内置工具转成能力抽屉条目 —— 复用 SKILL 的卡片渲染,只是带上 🔧 前缀。
+ *  `key` 加 `tool:` 前缀:点选时不能当成 skillKey 发给模型(那会让模型去读
+ *  一个不存在的 SKILL 方法论)。 */
+function toolToSkillItem(t: ToolItem): SkillItem | null {
+  if (!t.prompt_tpl) return null
+  const group = TOOL_KEY_TO_SIDEBAR_GROUP[t.key]
+    || TOOL_CATEGORY_TO_SIDEBAR_GROUP[t.category || '']
+    || '🧭 深度投研与估值'
+  return {
+    key: `tool:${t.key}`,
+    builtin: true,
+    icon: '🔧',
+    name: `🔧 ${t.name}`,
+    short_name: `🔧 ${t.name}`,
+    full_name: t.name,
+    prompt_tpl: t.prompt_tpl,
+    hint: t.summary || '',
+    category: group,
+    enabled: true,
+    sort_order: 1000,
+    id: null,
+  }
+}
+
 function resolveSidebarGroup(s: SkillItem): SidebarGroupKey {
   if (KEY_TO_SIDEBAR_GROUP[s.key]) return KEY_TO_SIDEBAR_GROUP[s.key]
   const cat = s.category || ''
+  // 工具条目直接带着四类之一的 category(见 toolToSkillItem)
+  if (SIDEBAR_GROUPS.some((g) => g.key === cat)) return cat as SidebarGroupKey
   if (cat.includes('快速') || cat.includes('事件')) return '⚡ 盘面与速查'
   if (cat.includes('风控') || cat.includes('尽调')) return '🛡️ 排雷与风控'
   if (cat.includes('组合') || cat.includes('策略') || cat.includes('交易') || cat.includes('量化')) return '🎯 选股与组合'
@@ -181,20 +231,32 @@ interface Props {
 
 export default function SkillPanel({ onPick, onManage, refreshKey = 0 }: Props) {
   // 0ms 首屏同步初始化：永不返回 null，永不空白闪烁
-  const [items, setItems] = useState<SkillItem[]>(() => getInitialSkills())
+  const [skillItems, setSkillItems] = useState<SkillItem[]>(() => getInitialSkills())
+  // 内置工具(带 prompt_tpl)并进同一个能力抽屉(`_22`:工具也是能力)
+  const [toolItems, setToolItems] = useState<SkillItem[]>([])
+  const items = useMemo(() => [...skillItems, ...toolItems], [skillItems, toolItems])
   const [searchQuery, setSearchQuery] = useState('')
   const [drawer, setDrawer] = useState(false)
   const [usageTick, setUsageTick] = useState(0)
 
   const load = useCallback(async () => {
-    try {
-      const d = await listSkills()
-      const enabledItems = (d.items || []).filter((x) => x.enabled !== false)
-      if (enabledItems.length > 0) {
-        setItems(enabledItems)
-      }
-    } catch (e) {
-      console.warn('[skill] revalidate failed, using cached skills:', e)
+    const [skillsRes, toolboxRes] = await Promise.allSettled([listSkills(), listToolbox()])
+    if (skillsRes.status === 'fulfilled') {
+      const enabledItems = (skillsRes.value.items || []).filter((x) => x.enabled !== false)
+      if (enabledItems.length > 0) setSkillItems(enabledItems)
+    } else {
+      console.warn('[skill] revalidate failed, using cached skills:', skillsRes.reason)
+    }
+    if (toolboxRes.status === 'fulfilled') {
+      const tools = (toolboxRes.value.groups || [])
+        .flatMap((g) => g.tools)
+        .filter((t) => t.pickable && t.prompt_tpl)
+        .map(toolToSkillItem)
+        .filter((x): x is SkillItem => x !== null)
+      setToolItems(tools)
+    } else {
+      // 工具接口挂了不该影响 SKILL 抽屉 —— 降级成只有 SKILL,如实留在日志里
+      console.warn('[skill] toolbox load failed, tools hidden:', toolboxRes.reason)
     }
   }, [])
 
@@ -296,7 +358,9 @@ export default function SkillPanel({ onPick, onManage, refreshKey = 0 }: Props) 
         /* ignore */
       }
       setDrawer(false)
-      onPick(tpl, key)
+      // 工具条目只填模板,不带 skillKey —— 否则模型会被要求去读一个不存在的
+      // SKILL 方法论,反而答「没找到这个能力」。
+      onPick(tpl, key.startsWith('tool:') ? '' : key)
     },
     [onPick],
   )

@@ -70,6 +70,8 @@ export interface ToolItem {
   status: 'ready' | 'partial' | 'need_key' | 'unavailable'
   /** 用户点它时替他填进输入框的那句话(`_22`)· 空 = 不进能力列表 */
   prompt_tpl: string
+  /** 合并能力列表用的用途类目(行情与资讯/组合级/投研报告/…) · 侧栏分组据此映射 */
+  category?: string
   /** 能不能出现在能力列表里 —— 判据在后端 to_dict 一处算好,
    *  前端不要自己重算 `prompt_tpl && !internal_only`,抄第二份就会漂 */
   pickable: boolean

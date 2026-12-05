@@ -101,6 +101,9 @@ export const SHORT_NAME_MAP: Record<string, string> = {
 
 export function getShortSkillName(s: Pick<SkillItem, 'key' | 'name' | 'short_name'>): string {
   if (SHORT_NAME_MAP[s.key]) return SHORT_NAME_MAP[s.key]
+  // 工具条目的短名带 🔧 前缀(emoji 占 2 个 UTF-16 单元),别按 6 字截断 ——
+  // 侧栏胶囊本身有 ellipsis 兜底
+  if (s.key.startsWith('tool:') && s.short_name) return s.short_name
   if (s.short_name && s.short_name.length <= 6) return s.short_name
   let cleaned = (s.short_name || s.name || s.key).trim()
   for (const prefix of ['UZI · ', 'TradingAgents · ', '猎启 · ', 'Kronos · ', '智能交易 · ', '魔法筛选器 · ', 'UZI ']) {
