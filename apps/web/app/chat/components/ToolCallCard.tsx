@@ -23,6 +23,7 @@ const RICH_CARD_TOOLS = new Set([
   'stock_deep_analysis',   // Sprint 3 P2 · UZI 深度分析
   'index_macd_divergence_scan',          // 大盘多周期 MACD 背离哨兵
   'broker_index_macd_divergence_scan',   // MCP 前缀防御性登记
+  'broker_market_scan_index_macd_divergence',  // broker_market MCP 暴露的扫描工具
 ])
 
 /**
@@ -40,6 +41,13 @@ const RICH_CARD_TOOLS = new Set([
 function normalizeToolName(name: string): string {
   const mcp = /^mcp__([^_].*?)__(.+)$/.exec(name)
   if (mcp) name = `${mcp[1]}_${mcp[2]}`
+  // 显式认 broker_market 的 scan 工具：裸名 / broker_market_ 前缀 / mcp__ 前缀都归一到同一个 key
+  if (
+    name === 'broker_market_scan_index_macd_divergence' ||
+    name === 'scan_index_macd_divergence'
+  ) {
+    return 'broker_market_scan_index_macd_divergence'
+  }
   for (const prefix of ['watchlist_', 'portfolio_', 'uzi_', 'broker_', 'index_']) {
     if (name.startsWith(prefix)) {
       const rest = name.slice(prefix.length)
@@ -102,6 +110,7 @@ function tryRenderRichCard(part: MessagePartTool, turnText?: string): React.Reac
       case 'update_risk_profile':return <RiskProfileCard data={data} />
       case 'stock_deep_analysis':return <UziDeepAnalysisCard data={data} turnText={turnText} />
       case 'index_macd_divergence_scan': return <IndexMacdDivergenceCard data={data} />
+      case 'broker_market_scan_index_macd_divergence': return <IndexMacdDivergenceCard data={data} />
     }
   } catch (e) {
     console.error('[ToolCallCard] rich card render failed:', part.tool, e)

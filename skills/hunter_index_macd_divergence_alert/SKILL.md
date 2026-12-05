@@ -20,10 +20,9 @@ hunter:
   brand: "实战专家 × HunterCode 智能体投研共创实验室"
   prompt_tpl: "请先调用大盘多周期 MACD 背离工具，再按结论优先的六行骨架输出：信号灯、操作口径、有效期、升级条件、失效条件、免责；数字只引用工具返回的 render_hints，不要复述大表。"
   needs_tools:
+    - broker_market_scan_index_macd_divergence
     - broker_market_get_market_overview
     - broker_market_get_kline
-    - broker_market_get_technical_indicators
-    - akshare_akshare_call
   needs_data:
     - index_multi_period_kline
 ---
@@ -45,7 +44,7 @@ hunter:
 ## 二、执行工作流（Step 1 ~ Step 2）
 
 ### Step 1：先调用真实数据工具（严禁心算）
-1. 必须先调用 `broker_index_macd_divergence_scan`（平台也可能暴露为 `index_macd_divergence_scan` 或带 `mcp__` 前缀，认准本名 `index_macd_divergence_scan`）获取真值。
+1. 必须先调用 `broker_market_scan_index_macd_divergence`（opencode 侧显示为 `mcp__broker_market__scan_index_macd_divergence`，认准本名 `scan_index_macd_divergence`）获取真值。
 2. 若某周期工具暂未返回数据，对应内容一律写 `—`，严禁估算 DIF/DEA 或用 `0` 填充。
 
 ### Step 2：只输出 6 行正文（≤ 200 字）

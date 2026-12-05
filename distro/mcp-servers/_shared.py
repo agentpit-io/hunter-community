@@ -25,6 +25,9 @@ REPO_ROOT = HERE.parent.parent
 for candidate in [
     REPO_ROOT / "apps" / "api",
     REPO_ROOT / "tools" / "opencode-mcp",
+    # opencode 容器只 bind mount 了 MCP 目录、没有 hermes api 代码；
+    # 由部署脚本把 broker 依赖的最小 app 子集同步到 `_vendor/app`。
+    HERE / "_vendor",
     Path("/opt/hca/mcp"),
     Path("/app"),
 ]:

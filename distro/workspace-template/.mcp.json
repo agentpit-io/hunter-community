@@ -231,6 +231,7 @@
       "env": {
         "PYTHONPATH": "${HCA_BROKER_MCP_DIR:-/opt/hca/mcp-servers}:/opt/hca/mcp",
         "HCA_MCP_MAX_BYTES": "${HCA_MCP_MAX_BYTES:-15000}",
+        "HERMES_API_URL": "${HERMES_API_URL:-http://api:8000}",
         "BROKER_GATEWAY_URL": "${BROKER_GATEWAY_URL:-}",
         "BROKER_API_KEY": "${BROKER_API_KEY:-}"
       },
@@ -242,7 +243,8 @@
         "get_market_status",
         "get_market_overview",
         "get_market_calendar",
-        "get_technical_indicators"
+        "get_technical_indicators",
+        "scan_index_macd_divergence"
       ]
     },
     "broker_disclosure": {

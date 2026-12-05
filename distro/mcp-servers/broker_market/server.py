@@ -1,32 +1,41 @@
 #!/usr/bin/env python3
 """`broker_market` —— P0 券商行情与交易日历只读 MCP 服务。
 
-提供 6 个只读工具：
+提供 8 个只读工具：
 1. `get_quote`：获取实时或延时报价快照（含最新价、昨收、开高低、成交量额、涨跌停价、停复牌状态）
 2. `get_kline`：获取日/周/月/分钟历史 K 线（强制显式声明复权方式：前复权/后复权/不复权）
 3. `get_orderbook`：获取五档/十档买卖盘口深度与委比
 4. `get_market_status`：获取市场当前交易阶段（盘前/交易中/午休/已收盘/休市）
 5. `get_market_overview`：获取核心宽基指数、两市成交额、涨跌家数与领涨领跌行业概览
 6. `get_market_calendar`：获取交易日历（区分交易日、节假日、半日市）
+7. `get_technical_indicators`：确定性计算 7 大类 56 项技术指标
+8. `scan_index_macd_divergence`：扫描六大宽基指数多周期 MACD 顶底背离（紧凑 payload，供聊天富卡片渲染）
 
-全部返回均封装为 `BrokerDataEnvelope` 并经过 `hca_size_guard` 16KB 三档大小闸。
+前 7 个返回 `BrokerDataEnvelope`；`scan_index_macd_divergence` 返回内部扫描接口的紧凑化结果。
+全部经过 `hca_size_guard` 16KB 三档大小闸。
 """
 from __future__ import annotations
 
+import json
+import os
+import re
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from _shared import dump_guarded_envelope, get_router, run_stdio_mcp_server  # noqa: E402
+from hca_size_guard import fit as _size_guard_fit  # noqa: E402
 from app.providers.broker.envelope import BrokerDataEnvelope, format_iso_dt  # noqa: E402
 from app.services.indicators import calculate_all_56_indicators  # noqa: E402
 from app.services.market_time import market_tz  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 SERVER_NAME = "broker_market"
-SERVER_VERSION = "3.1.0"
+SERVER_VERSION = "3.2.0"
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -129,7 +138,176 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["symbol"],
         },
     },
+    {
+        "name": "scan_index_macd_divergence",
+        "description": (
+            "扫描上证/创业板/科创50/深证成指/沪深300/中证500 等宽基指数的多周期 MACD 顶底背离，"
+            "返回紧凑结构化结果（render_hints 结论 + 6 指数 × 周期矩阵 + 黄金分割/时间窗/量能共振）。"
+            "聊天富卡片直接消费本工具的返回值。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "indices": {
+                    "type": "string",
+                    "default": "all",
+                    "description": "指数代码，逗号分隔；all = 六大宽基指数",
+                },
+                "periods": {
+                    "type": "string",
+                    "default": "5m,15m,30m,60m,1d,1w",
+                    "description": "周期，逗号分隔：5m / 15m / 30m / 60m / 1d / 1w",
+                },
+            },
+        },
+    },
 ]
+
+
+# ── scan_index_macd_divergence · 内部扫描接口 → 紧凑 payload ─────────────
+# 完整扫描结果 30KB+，远超 MCP 16KB 大小闸；这里只保留富卡片与结论条所需字段：
+#   · 去掉 truth_context（BFF 已单独注入，工具返回不需要重复）
+#   · periods 只留矩阵状态与 P1/P2 关键数值
+#   · confluence 只留卡片实际读取的字段（长段判词不进聊天 payload）
+_SCAN_TOP_KEYS = (
+    "ok",
+    "skill_id",
+    "scan_time",
+    "overall_alert_level",
+    "render_hints",
+    "market_sync_summary",
+)
+_SCAN_INDEX_KEYS = (
+    "code",
+    "name",
+    "latest_price",
+    "change_pct",
+    "alert_level",
+    "direction",
+    "gear_chain_summary",
+    "expected_duration",
+)
+_SCAN_PERIOD_KEYS = (
+    "status",
+    "status_label",
+    "dif",
+    "dea",
+    "macd_hist",
+    "p1_price",
+    "p1_time",
+    "p1_dif",
+    "p2_price",
+    "p2_time",
+    "p2_dif",
+    "invalidation_price",
+)
+_SCAN_CONFLUENCE_KEYS = {
+    "fibonacci_retracement": (
+        "fib_0382",
+        "fib_0500",
+        "fib_0618",
+        "swing_high",
+        "swing_low",
+        "nearest_level_name",
+        "nearest_level_price",
+        "deviation_pct",
+    ),
+    "fibonacci_time_window": ("hit_window", "window_distance", "nearest_fib_window"),
+    "volume_and_side": ("volume_ratio", "trading_side"),
+}
+_TIME_RE = re.compile(r"^(\d{4})-(\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?$")
+
+
+def _short_time(value: Any) -> Any:
+    """`2026-12-04 15:00` → `12-04 15:00`；带时区的原样返回。"""
+    if not isinstance(value, str):
+        return value
+    m = _TIME_RE.match(value)
+    if not m:
+        return value
+    return m.group(2) + (f" {m.group(3)}" if m.group(3) else "")
+
+
+def _short_status_label(value: Any) -> Any:
+    """去掉状态标签里的括号解释，只留矩阵 tooltip 需要的短标签。"""
+    if isinstance(value, str) and "（" in value:
+        return value.split("（", 1)[0]
+    return value
+
+
+def _compact_scan(raw: dict[str, Any], *, drop_times: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {k: raw.get(k) for k in _SCAN_TOP_KEYS if k in raw}
+    indices: list[dict[str, Any]] = []
+    for item in raw.get("indices") or []:
+        entry = {k: item.get(k) for k in _SCAN_INDEX_KEYS if k in item}
+        periods: dict[str, Any] = {}
+        for period, info in (item.get("periods") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            cell: dict[str, Any] = {}
+            for key in _SCAN_PERIOD_KEYS:
+                if key not in info:
+                    continue
+                if drop_times and key in ("p1_time", "p2_time"):
+                    continue
+                value = info.get(key)
+                if key in ("p1_time", "p2_time"):
+                    value = _short_time(value)
+                elif key == "status_label":
+                    value = _short_status_label(value)
+                cell[key] = value
+            periods[period] = cell
+        entry["periods"] = periods
+        confluence = item.get("confluence") or {}
+        entry["confluence"] = {
+            group: {k: (confluence.get(group) or {}).get(k) for k in keys}
+            for group, keys in _SCAN_CONFLUENCE_KEYS.items()
+        }
+        indices.append(entry)
+    out["indices"] = indices
+    return out
+
+
+def _call_internal_scan(indices: str, periods: str) -> dict[str, Any]:
+    base = (os.getenv("HERMES_API_URL") or "http://172.17.0.1:8000").rstrip("/")
+    query = urllib.parse.urlencode({"indices": indices, "periods": periods})
+    url = f"{base}/api/internal/market/index_macd_divergence_scan?{query}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    internal_key = os.getenv("HUNTER_INTERNAL_KEY", "")
+    if internal_key:
+        req.add_header("X-Hunter-Internal-Key", internal_key)
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _scan_index_macd_divergence(arguments: dict[str, Any]) -> str:
+    indices = arguments.get("indices") or "all"
+    periods = arguments.get("periods") or "5m,15m,30m,60m,1d,1w"
+    if isinstance(indices, (list, tuple)):
+        indices = ",".join(str(x) for x in indices)
+    if isinstance(periods, (list, tuple)):
+        periods = ",".join(str(x) for x in periods)
+    try:
+        raw = _call_internal_scan(str(indices), str(periods))
+        if not isinstance(raw, dict):
+            raise ValueError(f"扫描接口返回非对象: {type(raw).__name__}")
+        if raw.get("ok") is False:
+            payload = {"ok": False, "error": raw.get("error") or raw.get("detail") or "scan failed"}
+        else:
+            compact = _compact_scan(raw)
+            text = json.dumps(compact, ensure_ascii=False)
+            if len(text.encode("utf-8")) > 16384:
+                # 超预算时优先裁掉 p1_time / p2_time，不动矩阵状态。
+                compact = _compact_scan(raw, drop_times=True)
+                text = json.dumps(compact, ensure_ascii=False)
+            return _size_guard_fit(
+                text,
+                tool=f"{SERVER_NAME}.scan_index_macd_divergence",
+                max_bytes=16384,
+            )
+    except Exception as exc:  # noqa: BLE001 —— 任何异常都必须变成 ok:false，不能抛给 MCP 循环
+        payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def call_tool_sync(name: str, arguments: dict[str, Any], *, max_bytes: int | None = None) -> str:
@@ -207,6 +385,8 @@ def call_tool_sync(name: str, arguments: dict[str, Any], *, max_bytes: int | Non
             adjustment=adj,
             data=res56,
         )
+    elif name == "scan_index_macd_divergence":
+        return _scan_index_macd_divergence(arguments)
     else:
         raise ValueError(f"未知工具名: {name}")
 

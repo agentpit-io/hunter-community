@@ -8,7 +8,7 @@
     "**不是手抄源码**。校验：python3 tools/build_skills.py --check 会比对。",
     "verified_on 是最近一次在测试机上用真实 tools/list 核对过的时间。"
   ],
-  "verified_on": "2026-09-22 02:33 Asia/Shanghai · hunter-test-01(34.133.8.3) 容器内真实 tools/list",
+  "verified_on": "2026-12-06 02:44 Asia/Shanghai · hermes-prod opencode-server 容器内真实 tools/list（broker_market 8 工具）",
   "servers": {
     "hcapack": ["stock_snapshot", "stocks_intel", "thesis_evidence"],
     "akshare": [
@@ -82,7 +82,8 @@
       "get_market_status",
       "get_market_overview",
       "get_market_calendar",
-      "get_technical_indicators"
+      "get_technical_indicators",
+      "scan_index_macd_divergence"
     ],
     "broker_disclosure": [
       "search_announcements",

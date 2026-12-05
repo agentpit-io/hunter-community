@@ -816,6 +816,8 @@ async function handle(req: Request, segs: string[]): Promise<Response> {
           if (macdCtx.ok && macdCtx.data?.truth_context) {
             body.system = `${body.system || ''}\n\n${macdCtx.data.truth_context}`
           }
+          // 硬指令：只注入真值会让模型直接引用文本、不产生 tool part，富卡片因此不出现。
+          body.system = `${body.system || ''}\n\n本轮必须**先调用**工具 \`broker_market_scan_index_macd_divergence\`（indices=all），拿到结构化结果后再写正文；禁止只引用注入真值。`
         }
 
         // ── 实战专家交易观点与大盘复盘全记录 PDF/HTML 导出 · 自动注入确定性真值表 ──
