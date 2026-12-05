@@ -8,7 +8,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   Target, CircleHelp, LogOut, Settings, ChevronDown, Bot,
-  Activity, TrendingUp, Wallet, FileText, GraduationCap, ShieldCheck, Compass,
+  Activity, TrendingUp, Wallet, FileText, GraduationCap, ShieldCheck, Compass, Gauge,
 } from 'lucide-react'
 import { HUNTER, HUNTER_LOGO } from '../lib/hunter-theme'
 
@@ -146,6 +146,9 @@ export default function TopNav({ active }: NavProps) {
       </NavMenu>
 
       <NavLink href="/help/index.html" icon={<CircleHelp size={14} />} label="帮助中心" active={active === 'help'} />
+      {/* 模型与用量 · 一级入口（P0）。桌面显示全称，窄屏显示短名，避免顶栏横向溢出。 */}
+      <NavLink href="/model-center" icon={<Gauge size={14} />} label="模型与用量" labelShort="模型"
+               active={active === 'model-center'} />
       {/* 弹簧 */}
       <div style={{ flex: 1 }} />
 
@@ -203,7 +206,9 @@ export default function TopNav({ active }: NavProps) {
 }
 
 
-function NavLink({ href, icon, label, active }: { href: string; icon: React.ReactNode; label: string; active?: boolean }) {
+function NavLink({ href, icon, label, labelShort, active }: {
+  href: string; icon: React.ReactNode; label: string; labelShort?: string; active?: boolean
+}) {
   return (
     <a
       href={href}
@@ -222,7 +227,13 @@ function NavLink({ href, icon, label, active }: { href: string; icon: React.Reac
       onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = HOVER }}
       onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = 'transparent' }}
     >
-      {icon} {label}
+      {icon}
+      {labelShort ? (
+        <>
+          <span className="hidden sm:inline">{label}</span>
+          <span className="sm:hidden">{labelShort}</span>
+        </>
+      ) : label}
     </a>
   )
 }
