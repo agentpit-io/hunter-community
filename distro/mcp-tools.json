@@ -8,7 +8,7 @@
     "**不是手抄源码**。校验：python3 tools/build_skills.py --check 会比对。",
     "verified_on 是最近一次在测试机上用真实 tools/list 核对过的时间。"
   ],
-  "verified_on": "2026-12-06 02:44 Asia/Shanghai · hermes-prod opencode-server 容器内真实 tools/list（broker_market 8 工具）",
+  "verified_on": "2026-12-06 02:44 Asia/Shanghai · 本机直跑 tools/list（broker_market 8 工具；生产容器部署的是私有仓 7 工具版本）",
   "servers": {
     "hcapack": ["stock_snapshot", "stocks_intel", "thesis_evidence"],
     "akshare": [
