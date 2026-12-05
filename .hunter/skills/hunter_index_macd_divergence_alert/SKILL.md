@@ -20,7 +20,6 @@ hunter:
   brand: "实战专家 × HunterCode 智能体投研共创实验室"
   prompt_tpl: "请先调用大盘多周期 MACD 背离工具，再按结论优先的六行骨架输出：信号灯、操作口径、有效期、升级条件、失效条件、免责；数字只引用工具返回的 render_hints，不要复述大表。"
   needs_tools:
-    - broker_index_macd_divergence_scan
     - broker_market_get_market_overview
     - broker_market_get_kline
     - broker_market_get_technical_indicators
