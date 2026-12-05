@@ -21,14 +21,15 @@ import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional
-from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+from app.services import market_time
 from app.services.database import get_conn
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
-SHANGHAI_SQL = "(ts AT TIME ZONE 'Asia/Shanghai')::date"
+# 市场时区单一来源：不要在业务代码里手写 IANA 名（L02 规则，见 market_time.py）
+SHANGHAI = market_time.market_tz("CN_A")
+SHANGHAI_SQL = f"(ts AT TIME ZONE '{market_time.tz_name('CN_A')}')::date"
 
 # 汇率是**配置值**，不是实时行情。默认 7.2 来自任务书；
 # 页面必须同时显示 as_of 日期，避免被当成永久事实。
