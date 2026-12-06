@@ -392,14 +392,22 @@ function reportMarkPointData(
   bars: Array<{ t: string; h: number; l: number }>,
   aligned: Array<{ sig: ReportSignal; barIndex: number }>,
 ): any[] {
+  // 同一根 K 线最多 3 个（大周期优先），其余留在信号清单，避免图表边缘裁切
+  const perBar = new Map<number, number>()
+  const capped = aligned.filter((a) => {
+    const n = perBar.get(a.barIndex) || 0
+    if (n >= 3) return false
+    perBar.set(a.barIndex, n + 1)
+    return true
+  })
   // 同一根 K 线上多个周期信号：按「同 bar + 同方向」横向错开
   const totals = new Map<string, number>()
-  for (const a of aligned) {
+  for (const a of capped) {
     const k = `${a.barIndex}|${a.sig.kind}`
     totals.set(k, (totals.get(k) || 0) + 1)
   }
   const seen = new Map<string, number>()
-  return aligned.map(({ sig, barIndex }) => {
+  return capped.map(({ sig, barIndex }) => {
     const bar = bars[barIndex]
     const top = sig.kind === 'top'
     const color = top ? C.up : C.dn

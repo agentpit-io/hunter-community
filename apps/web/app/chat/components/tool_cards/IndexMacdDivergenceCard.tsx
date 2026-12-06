@@ -353,7 +353,16 @@ function selectMarkerSignals(aligned: AlignedSignal[]): AlignedSignal[] {
 }
 
 function signalMarkPointData(aligned: AlignedSignal[], maxCount: number): any[] {
-  const chosen = aligned.slice(0, maxCount)
+  // 全图最多 maxCount 个；同一根 K 线最多 3 个（大周期优先），其余留在信号带/小图，避免手机端裁切
+  const perBar = new Map<number, number>()
+  const chosen = aligned
+    .filter((a) => {
+      const n = perBar.get(a.barIndex) || 0
+      if (n >= 3) return false
+      perBar.set(a.barIndex, n + 1)
+      return true
+    })
+    .slice(0, maxCount)
   // 同一根 K 线上可能同时出现多个周期的信号：按「同 bar + 同方向」横向错开，避免叠在一起
   const totals = new Map<string, number>()
   for (const a of chosen) {
