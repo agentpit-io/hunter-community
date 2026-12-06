@@ -858,8 +858,8 @@ function buildKlineOption(
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#5B5248', fontSize: 10 } },
     grid: [
-      // top 留 24px：卖出九转的圆形数字要画在 K 线上方，不能贴到画布边缘。
-      { left: 46, right: 64, top: 24, height: '47%' },
+      // top 留 56px：卖出九转的圆（含与 MACD 同根时再外移 14px）要完整画在 K 线上方。
+      { left: 46, right: 64, top: 56, height: '40%' },
       { left: 46, right: 64, top: '63%', height: '16%' },
       { left: 46, right: 64, top: '83%', height: '12%' },
     ],

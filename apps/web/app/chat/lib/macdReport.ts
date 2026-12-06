@@ -777,7 +777,7 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#5B5248', fontSize: 10 } },
     grid: [
-      { left: 48, right: 64, top: 24, height: '47%' },
+      { left: 48, right: 64, top: 56, height: '40%' },
       { left: 48, right: 64, top: '64%', height: '15%' },
       { left: 48, right: 64, top: '84%', height: '11%' },
     ],
