@@ -31,6 +31,13 @@ from app.services.finance_data_client import (
     CORE_INDEX_WHITELIST,
     resolve_core_index,
 )
+from app.services.td_sequential import (
+    TD_RULE_VERSION,
+    compact_td_result,
+    compute_td_sequential,
+    td_alert_events,
+    td_summary,
+)
 
 from app.services.market_time import market_tz
 
@@ -1497,6 +1504,10 @@ def _scan_single_index(code: str, periods: list[str]) -> dict[str, Any]:
             if not latest_quote and fetched.get("quote"):
                 latest_quote = fetched["quote"]
             period_results[p] = analyze_period_macd_divergence(fetched["bars"], period=p)
+            # 九转摘要随扫描一起返回：告警 / Skill 上下文直接复用，不再重复取数。
+            period_results[p]["td_summary"] = td_summary(
+                compute_td_sequential(fetched["bars"], p)
+            )
         else:
             period_results[p] = analyze_period_macd_divergence([], period=p)
 
@@ -1736,6 +1747,11 @@ def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: 
     cross_time = full_bars[cross_idx]["time"] if cross_idx is not None else "—"
 
     gear = summarize_gear_chain({std_period: period_result}, [std_period])
+    # 九转（TD 序列）：只吃已收盘 K 线，逐根给出 Setup / Countdown 序号供图上画 1~13。
+    # series 只保留图上这 window_bars 内的 K 线；摘要 / 事件仍是完整序列结果。
+    td = compact_td_result(compute_td_sequential(full_bars, std_period))
+    window_times = {b["t"] for b in bars_out}
+    td["series"] = [s for s in td.get("series", []) if s.get("t") in window_times]
 
     return {
         "ok": True,
@@ -1780,6 +1796,8 @@ def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: 
             "direction": gear.get("direction") or "NEUTRAL",
             "expected_duration": gear.get("expected_duration") or "—",
         },
+        "td": td,
+        "td_rule_version": TD_RULE_VERSION,
     }
 
 
@@ -1960,6 +1978,14 @@ def build_index_macd_chart_bundle(
             if sig:
                 all_signals.append(sig)
 
+            # 九转：六周期都带摘要；逐根计数只保留主图窗口内的 K 线，前端直接用。
+            td = compute_td_sequential(full_bars, p)
+            td_compact = compact_td_result(td)
+            td_window_times = {b["t"] for b in bars_out}
+            td_compact["series"] = [
+                s for s in td_compact.get("series", []) if s.get("t") in td_window_times
+            ]
+
             periods_out[p] = {
                 "ok": True,
                 "period": p,
@@ -1993,6 +2019,8 @@ def build_index_macd_chart_bundle(
                 # levels 在六周期跑完后统一填（黄金分割位共用）
                 "levels": {},
                 "signals": [sig] if sig else [],
+                "td": td_compact,
+                "td_summary": td_summary(td),
             }
         except Exception as exc:  # noqa: BLE001 - 单周期失败不影响其他周期
             logger.warning("[index_macd] bundle period {} {} failed: {}", std_code, p, exc)
@@ -2041,6 +2069,7 @@ def build_index_macd_chart_bundle(
         "signals": signals,
         "periods": periods_out,
         "extra_period": extra,
+        "td_rule_version": TD_RULE_VERSION,
         # 周期栏用：核心六周期 + 额外图表周期（+ 本次请求的自定义周期）
         "available_periods": available_periods_payload(extra),
     }
@@ -2320,11 +2349,160 @@ def scan_index_macd_divergence(
     }
 
 
+_TD_EVENT_RANK = {"countdown13": 0, "tdst_break": 1, "risk_break": 2, "setup9": 3}
+
+
+def _td_direction_label(direction: str) -> str:
+    return "买入" if direction == "buy" else "卖出"
+
+
+def _td_alert_text(name: str, period_label: str, ev: dict[str, Any]) -> str:
+    """TD 告警文案：只写事实 + 大白话，不写买卖点、不写胜率。"""
+    direction = str(ev.get("direction") or "")
+    side = _td_direction_label(direction)
+    ev_type = str(ev.get("type") or "")
+    if ev_type == "setup9":
+        perfect = "完美" if ev.get("perfected") else "普通"
+        line_name = "支撑" if direction == "buy" else "阻力"
+        return (
+            f"{name} {period_label}{side}结构 9 完成（{perfect}），"
+            f"TDST {line_name} {_fmt_num(ev.get('tdst'))}。属于预警，不是买卖建议。"
+        )
+    if ev_type == "countdown13":
+        return (
+            f"{name} {period_label}{side} Countdown 13 完成，收盘 {_fmt_num(ev.get('price'))}，"
+            f"风险线 {_fmt_num(ev.get('risk_level'))}。属于衰竭关注，不是买卖建议。"
+        )
+    if ev_type == "tdst_break":
+        line_name = "支撑" if direction == "buy" else "阻力"
+        verb = "跌破" if direction == "buy" else "突破"
+        return (
+            f"{name} {period_label}{side}结构的 TDST {line_name} "
+            f"{_fmt_num(ev.get('tdst'))} 被收盘{verb}，原预警失效。"
+        )
+    if ev_type == "risk_break":
+        verb = "跌破" if direction == "buy" else "突破"
+        return (
+            f"{name} {period_label}{side} Countdown 13 的风险线 "
+            f"{_fmt_num(ev.get('risk_level'))} 被收盘{verb}，原 13 信号失效。"
+        )
+    return f"{name} {period_label}九转事件：{ev_type}。"
+
+
+def _td_alert_payload(
+    item: dict[str, Any],
+    period: str,
+    period_label: str,
+    last_day: str,
+    ev: dict[str, Any],
+) -> dict[str, Any]:
+    ev_type = str(ev.get("type") or "")
+    direction = str(ev.get("direction") or "")
+    return {
+        "code": item.get("code"),
+        "name": item.get("name"),
+        "period": period,
+        "period_label": period_label,
+        "type": ev_type,
+        "event": ev_type,
+        "direction": direction,
+        "direction_label": _td_direction_label(direction),
+        "t": ev.get("t"),
+        "price": ev.get("price"),
+        "tdst": ev.get("tdst"),
+        "risk_level": ev.get("risk_level"),
+        "perfected": ev.get("perfected"),
+        # setup9 只进每日摘要，不即时刷屏；13 与两种失效事件即时。
+        "immediate": ev_type in ("countdown13", "tdst_break", "risk_break"),
+        "rule_version": TD_RULE_VERSION,
+        # 同一指数 + 周期 + 事件 + 方向 + 交易日，只发一次。
+        "dedupe_key": f"td:{last_day}:{item.get('code')}:{period}:{ev_type}:{direction}",
+        "text": _td_alert_text(
+            str(item.get("name") or ""), period_label, ev
+        ),
+    }
+
+
+def build_td_alerts_from_scan(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """从扫描结果里取「最后一个已收盘交易日」的九转事件。
+
+    返回 ``(即时告警, 每日摘要)``：Countdown 13 / TDST 失效 / Risk 失效即时；
+    Setup 9 只进每日摘要。只读六个核心周期，绝不把 1m/10m/45d 等图表周期算进来。
+    """
+    immediate: list[dict[str, Any]] = []
+    digest: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        periods = item.get("periods") or {}
+        for p in CORE_PERIODS:
+            td = (periods.get(p) or {}).get("td_summary")
+            if not isinstance(td, dict) or td.get("status") != "ok":
+                continue
+            last_day = str(td.get("last_bar_t") or "")[:10]
+            if not last_day:
+                continue
+            label = (PERIOD_META.get(p) or {}).get("label", p)
+            for ev in td_alert_events(td, include_setup9=True):
+                payload = _td_alert_payload(item, p, label, last_day, ev)
+                if payload["dedupe_key"] in seen:
+                    continue
+                seen.add(payload["dedupe_key"])
+                if payload["immediate"]:
+                    immediate.append(payload)
+                else:
+                    digest.append(payload)
+    rank = {"countdown13": 0, "tdst_break": 1, "risk_break": 2, "setup9": 3}
+
+    def _period_rank(p: str) -> int:
+        return int((PERIOD_META.get(p) or {}).get("gear_order") or 0)
+
+    # 同类型事件里大周期优先（日/周在前），避免 5 分钟失效刷在最上面。
+    immediate.sort(key=lambda a: (rank.get(a["type"], 9), -_period_rank(a["period"]), str(a.get("t") or "")))
+    digest.sort(key=lambda a: (-_period_rank(a["period"]), str(a.get("t") or "")))
+    return immediate, digest
+
+
+def mark_td_alerts_sent(events: list[dict[str, Any]], ttl_seconds: int = 86400) -> list[dict[str, Any]]:
+    """推送链路专用的「同一交易日只发一次」闸门。
+
+    拉取式告警面板不调用它（否则用户刷新一次就再也看不到当天事件）。
+    Redis 不可用时全部放行：宁可不漏，也不因缓存故障把告警吞掉。
+    """
+    if not events:
+        return []
+    try:
+        import os
+
+        import redis as _redis_mod
+
+        client = _redis_mod.Redis.from_url(
+            os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
+        )
+        out: list[dict[str, Any]] = []
+        for ev in events:
+            key = str(ev.get("dedupe_key") or "")
+            if not key:
+                out.append(ev)
+                continue
+            if client.set(key, "1", nx=True, ex=ttl_seconds):
+                out.append(ev)
+        return out
+    except Exception as exc:  # noqa: BLE001 - 缓存故障不阻断告警
+        logger.warning("[index_macd] TD 告警去重失败，全部放行: {}", exc)
+        return list(events)
+
+
 def build_index_macd_alerts(include_watch: bool = True) -> dict[str, Any]:
     """扫描全部 6 大核心大盘指数，构建前端 `/chat` 自动预警提示卡与三大核心指数实时哨兵状态胶囊。"""
     full_scan = scan_index_macd_divergence(indices="all", periods=["5m", "15m", "30m", "60m", "1d", "1w"])
     items = full_scan["indices"]
     by_code = {it["code"]: it for it in items}
+
+    # 九转事件：只扫六个核心周期，只取最后一个已收盘交易日；Setup 9 进摘要。
+    td_immediate, td_digest = build_td_alerts_from_scan(items)
+    td_by_code: dict[str, list[dict[str, Any]]] = {}
+    for ev in td_immediate + td_digest:
+        td_by_code.setdefault(str(ev.get("code") or ""), []).append(ev)
 
     alerts: list[dict[str, Any]] = []
     for it in items:
@@ -2402,6 +2580,7 @@ def build_index_macd_alerts(include_watch: bool = True) -> dict[str, Any]:
             "position_cap": vol_side.get("position_cap"),
             "volume_ratio": vol_side.get("volume_ratio"),
             "action_prompt": prompt_text,
+            "td_events": td_by_code.get(str(it["code"]), []),
             "capsule_periods": {
                 cp: {
                     "label": PERIOD_META[cp]["label"],
@@ -2490,6 +2669,10 @@ def build_index_macd_alerts(include_watch: bool = True) -> dict[str, Any]:
         "market_banner": market_banner,
         "core_capsules": core_capsules,
         "alerts": alerts,
+        # 九转（TD 序列）事件：即时 / 每日摘要分开，规则版本随包返回。
+        "td_rule_version": TD_RULE_VERSION,
+        "td_alerts": td_immediate,
+        "td_daily_digest": td_digest,
     }
 
 
@@ -2552,6 +2735,45 @@ def format_truth_context_for_llm(indices: str | list[str] | None = "all") -> str
 
     no_signal_line = "- 无信号：" + ("、".join(no_signal) if no_signal else "无")
 
+    # 九转：每个指数只挑「周期级别最高、且有事件」的一条，避免把 6×6 逐格摊开。
+    td_lines: list[str] = []
+    for it in items:
+        best: tuple[int, str, dict[str, Any]] | None = None
+        for p in CORE_PERIODS:
+            td = ((it.get("periods") or {}).get(p) or {}).get("td_summary")
+            if not isinstance(td, dict) or td.get("status") != "ok":
+                continue
+            has_event = bool(td.get("events")) or td.get("setup_completed") or (td.get("setup_count") or 0) > 0
+            if not has_event:
+                continue
+            rank = int((PERIOD_META.get(p) or {}).get("gear_order") or 0)
+            if best is None or rank > best[0]:
+                best = (rank, p, td)
+        if not best:
+            continue
+        _, p, td = best
+        direction = str(td.get("direction") or "")
+        side = "买入" if direction == "buy" else "卖出" if direction == "sell" else ""
+        if td.get("countdown_completed"):
+            phase = "Countdown 13 完成"
+        elif td.get("setup_completed"):
+            phase = "Setup 9 完成"
+        else:
+            phase = f"Setup {int(td.get('setup_count') or 0)}/9 进行中"
+        bits = [f"{it['name']} {PERIOD_META[p]['label']}{side}结构：{phase}"]
+        if td.get("setup_completed"):
+            bits.append("完美" if td.get("setup_perfected") else "普通")
+            bits.append(f"Countdown {int(td.get('countdown_count') or 0)}/13")
+        if td.get("tdst") is not None:
+            bits.append(f"TDST {_fmt_num(td.get('tdst'))}")
+        if td.get("risk_level") is not None:
+            bits.append(f"风险线 {_fmt_num(td.get('risk_level'))}")
+        if td.get("invalidated"):
+            reason = "TDST 被突破" if td.get("invalid_reason") == "tdst_break" else "风险线被突破"
+            bits.append(f"已失效（{reason}）")
+        td_lines.append("- 九转：" + " · ".join(bits))
+    td_lines = td_lines[:4]
+
     focus_code = hints.get("focus_code")
     focus_period = hints.get("focus_period") or "60m"
     focus_item = next((it for it in items if it.get("code") == focus_code), None)
@@ -2569,17 +2791,23 @@ def format_truth_context_for_llm(indices: str | list[str] | None = "all") -> str
             f"- 量能：日线量比 {_fmt_num(vol_side.get('volume_ratio'))} | {vol_side.get('trading_side') or '—'}"
         )
 
-    suffix = "- 硬约束：正文≤200字；禁止复述本表；数字只引用 render_hints；无数据写—。"
+    suffix = (
+        "- 硬约束：正文≤200字；禁止复述本表；数字只引用 render_hints；无数据写—；"
+        "九转只写预警/关注/失效，不写买点、卖点、胜率或概率。"
+    )
     tail = [no_signal_line] + focus_lines + [suffix]
 
-    # 逐行收缩，保证总长度 ≤ 1500 字符（优先保留结论、聚焦与硬约束）
+    # 逐行收缩，保证总长度 ≤ 1500 字符（优先保留结论、九转事实、聚焦与硬约束）
     for n in range(len(signal_lines), -1, -1):
-        body = list(signal_lines[:n])
-        if n < len(signal_lines):
-            body.append(f"- 其余 {len(signal_lines) - n} 个有信号指数详见 render_hints")
-        text = "\n".join(header + body + tail)
-        if len(text) <= 1500:
-            return text
+        for t in range(len(td_lines), -1, -1):
+            body = list(signal_lines[:n]) + list(td_lines[:t])
+            if n < len(signal_lines):
+                body.append(f"- 其余 {len(signal_lines) - n} 个有信号指数详见 render_hints")
+            if t < len(td_lines):
+                body.append(f"- 其余 {len(td_lines) - t} 个指数九转详见 render_hints")
+            text = "\n".join(header + body + tail)
+            if len(text) <= 1500:
+                return text
     # 理论上不会走到这里；兜底仍保证硬约束在末尾
     return "\n".join(header + tail)
 
