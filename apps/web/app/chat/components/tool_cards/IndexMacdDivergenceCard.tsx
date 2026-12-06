@@ -618,6 +618,17 @@ function DivergenceMatrix({
 }
 
 // ── 4. K 线 + MACD 主图 ────────────────────────────────────────────
+/** 横轴标签按周期取合适粒度：分钟看时分，日/周看月-日，45日/月/季看年月，年看年份。 */
+function periodAxisFormatter(period?: string): (v: string) => string {
+  if (period === '1y') return (v: string) => v.slice(0, 4)
+  if (period === '45d' || period === '1M' || period === '1q') return (v: string) => v.slice(0, 7)
+  if (period && period.endsWith('m')) {
+    // 1m/5m/…/custom:25m：值是「YYYY-MM-DD HH:MM」，只显示时分
+    return (v: string) => (v.length > 10 ? v.slice(11, 16) : v.slice(5))
+  }
+  return (v: string) => (v.length > 10 ? v.slice(5, 10) : v.slice(5))
+}
+
 function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selectedPeriod?: string): any {
   const bars = data.bars || []
   const times = bars.map((b) => b.t)
@@ -731,7 +742,7 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
         data: times,
         gridIndex: 2,
         boundaryGap: true,
-        axisLabel: { fontSize: 9.5, color: HUNTER.INK_F, hideOverlap: true, formatter: (v: string) => (v.length > 10 ? v.slice(5, 10) : v.slice(5)) },
+        axisLabel: { fontSize: 9.5, color: HUNTER.INK_F, hideOverlap: true, formatter: periodAxisFormatter(selectedPeriod) },
         axisLine: { lineStyle: { color: HUNTER.LINE } },
         axisTick: { show: false },
       },
