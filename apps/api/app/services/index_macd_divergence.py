@@ -114,7 +114,7 @@ SIGNAL_PERIOD_TAG: dict[str, str] = {
 
 NEXT_GEAR_MAP: dict[str, str] = {
     "1m": "5m", "5m": "15m", "10m": "15m", "15m": "30m", "30m": "60m",
-    "60m": "1d", "1d": "1w", "45d": "1M", "1w": "1M", "1M": "1q", "1q": "1y",
+    "60m": "1d", "1d": "1w", "1w": "1M", "1M": "45d", "45d": "1q", "1q": "1y",
 }
 
 PERIOD_META: dict[str, dict[str, Any]] = {
@@ -212,7 +212,7 @@ PERIOD_META: dict[str, dict[str, Any]] = {
         "em_klt": "103",
         "ttl_seconds": 300,
         "expected_duration": "约 1~2 个季度",
-        "gear_order": 6.5,
+        "gear_order": 6.2,
         "chart_only": True,
         "synthetic": None,
         "synthetic_fallback": "1d",
@@ -225,7 +225,7 @@ PERIOD_META: dict[str, dict[str, Any]] = {
         "em_klt": None,
         "ttl_seconds": 300,
         "expected_duration": "约 6~12 个月",
-        "gear_order": 5.5,
+        "gear_order": 6.4,
         "chart_only": True,
         "synthetic": "1d",
         "resample": "count:45",
