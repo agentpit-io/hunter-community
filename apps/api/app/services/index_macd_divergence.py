@@ -62,6 +62,23 @@ CHART_MIN_LIMIT = 20
 CHART_MAX_LIMIT = 240
 CHART_DEFAULT_LIMIT = 120
 
+# 多周期包：小图根数边界（夹在 30..120，默认 60）
+BUNDLE_MINI_MIN_LIMIT = 30
+BUNDLE_MINI_MAX_LIMIT = 120
+BUNDLE_MINI_DEFAULT_LIMIT = 60
+# 多周期包内存缓存 TTL（秒）
+BUNDLE_CACHE_TTL_SECONDS = 60
+
+# 周期 → 大白话标签前缀（1w→周 + 顶/底 = 周顶 / 周底）
+SIGNAL_PERIOD_TAG: dict[str, str] = {
+    "1w": "周",
+    "1d": "日",
+    "60m": "60分",
+    "30m": "30分",
+    "15m": "15分",
+    "5m": "5分",
+}
+
 NEXT_GEAR_MAP: dict[str, str] = {
     "5m": "15m", "15m": "30m", "30m": "60m", "60m": "1d", "1d": "1w", "1w": "月线大周期",
 }
@@ -143,6 +160,8 @@ FIB_WINDOWS: tuple[int, ...] = (5, 8, 13, 21, 34, 55, 89)
 
 # 内存级 TTL 缓存：(symbol, period) -> (expire_monotonic, payload_dict)
 _KLINE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+# 多周期包缓存：(symbol, limit, mini_limit) -> (expire_monotonic, bundle_dict)
+_BUNDLE_CACHE: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -150,6 +169,7 @@ def clear_index_kline_cache() -> None:
     """清理内存缓存（供单元测试或强制刷新使用）。"""
     with _CACHE_LOCK:
         _KLINE_CACHE.clear()
+        _BUNDLE_CACHE.clear()
 
 
 def _safe_float(v: Any) -> float | None:
@@ -1298,6 +1318,248 @@ def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: 
             "expected_duration": gear.get("expected_duration") or "—",
         },
     }
+
+
+def _build_period_signal(period: str, result: dict[str, Any]) -> dict[str, Any] | None:
+    """把单周期背离判定结果翻译成大白话信号（只读取 analyze 结果，绝不二次计算背离）。
+
+    - 已确认（``*_CONFIRMED``）用 P2（确认那根 K 线）；
+    - 孕育中（``*_BREWING``）用 P1（第一次钝化的位置）；
+    - ``NEUTRAL_*`` / ``UNAVAILABLE`` / 缺时间 / 缺价格 → ``None``（不补 0、不猜位置）。
+    """
+    status = (result.get("status") or "").upper()
+    if status.endswith("_CONFIRMED"):
+        state = "confirmed"
+    elif status.endswith("_BREWING"):
+        state = "brewing"
+    else:
+        return None
+    if status.startswith("BEARISH_"):
+        kind = "top"
+    elif status.startswith("BULLISH_"):
+        kind = "bottom"
+    else:
+        return None
+
+    confirmed = state == "confirmed"
+    t = result.get("p2_time") if confirmed else result.get("p1_time")
+    price = result.get("p2_price") if confirmed else result.get("p1_price")
+    dif = result.get("p2_dif") if confirmed else result.get("p1_dif")
+    p1_t = result.get("p1_time")
+    p1_price = result.get("p1_price")
+    if not t or t == "—" or price is None:
+        return None  # 不补 0、不猜位置
+
+    tag = SIGNAL_PERIOD_TAG.get(period, period) + ("顶" if kind == "top" else "底")
+    return {
+        "period": period,
+        "period_label": (PERIOD_META.get(period) or {}).get("label", period),
+        "tag": tag,
+        "kind": kind,  # top | bottom
+        "state": state,  # confirmed | brewing
+        "t": t,
+        "price": float(price),
+        "p1_t": p1_t,
+        "p1_price": float(p1_price) if p1_price is not None else None,
+        "dif": float(dif) if dif is not None else None,
+    }
+
+
+def _slice_chart_series(
+    full_bars: list[dict[str, Any]],
+    macd_full: dict[str, list[float]],
+    limit: int,
+) -> tuple[list[dict[str, Any]], dict[str, list[float]]]:
+    """按最后 ``limit`` 根切 K 线 + MACD（MACD 已在完整序列上算完）。"""
+    start = max(0, len(full_bars) - int(limit))
+    window = full_bars[start:]
+    bars_out = [
+        {
+            "t": b["time"],
+            "o": b["open"],
+            "h": b["high"],
+            "l": b["low"],
+            "c": b["close"],
+            "v": b.get("volume"),
+        }
+        for b in window
+    ]
+    macd_out = {
+        "dif": [round(float(x), 4) for x in macd_full["dif"][start:]],
+        "dea": [round(float(x), 4) for x in macd_full["dea"][start:]],
+        "hist": [round(float(x), 4) for x in macd_full["macd_hist"][start:]],
+    }
+    return bars_out, macd_out
+
+
+def build_index_macd_chart_bundle(
+    code: str = "000001.SH",
+    limit: int = 120,
+    mini_limit: int = 60,
+) -> dict[str, Any]:
+    """构建单指数六周期 K 线 + MACD + 大白话信号包（供主图徽章 / 信号带 / 多周期小图）。
+
+    - 对 ``SUPPORTED_PERIODS`` 六周期逐个取数并复用 ``analyze_period_macd_divergence``；
+    - MACD 在完整序列上算完，再分别切最后 ``limit`` 根（主图）与 ``mini_limit`` 根（小图）；
+    - 黄金分割位六周期共用（来自日线），``invalidation`` 用各周期自己的失效位；
+    - 单周期失败只标记该周期 ``ok:false``，不影响其他周期；顶层 ``ok`` 仅当至少一个周期成功；
+    - 全部内存处理，零落盘；整包 60 秒内存缓存。
+    """
+    meta = resolve_core_index(code)
+    if not meta:
+        return {
+            "ok": False,
+            "error": "unknown_index",
+            "message": f"未知指数代码：{code}",
+        }
+    std_code = meta["code"]
+    name = meta["name"]
+
+    try:
+        limit_i = int(limit)
+    except (TypeError, ValueError):
+        limit_i = CHART_DEFAULT_LIMIT
+    limit_i = max(CHART_MIN_LIMIT, min(CHART_MAX_LIMIT, limit_i))
+
+    try:
+        mini_i = int(mini_limit)
+    except (TypeError, ValueError):
+        mini_i = BUNDLE_MINI_DEFAULT_LIMIT
+    mini_i = max(BUNDLE_MINI_MIN_LIMIT, min(BUNDLE_MINI_MAX_LIMIT, mini_i))
+
+    cache_key = (std_code, limit_i, mini_i)
+    now_mono = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _BUNDLE_CACHE.get(cache_key)
+        if cached and now_mono < cached[0]:
+            return cached[1]
+
+    # 日线只拉一次：既作为 1d 周期，也供 compute_daily_confluence 计算六周期共用的黄金分割位
+    daily_fetched: dict[str, Any] | None = None
+    try:
+        daily_fetched = fetch_index_period_klines(std_code, "1d", count=250)
+    except Exception as exc:  # noqa: BLE001 - 单源失败不拖垮整包
+        logger.debug("[index_macd] bundle daily fetch {} failed: {}", std_code, exc)
+    daily_bars: list[dict[str, Any]] = (
+        daily_fetched["bars"] if (daily_fetched and daily_fetched.get("bars")) else []
+    )
+
+    periods_out: dict[str, dict[str, Any]] = {}
+    period_results: dict[str, dict[str, Any]] = {}
+    all_signals: list[dict[str, Any]] = []
+
+    for p in SUPPORTED_PERIODS:
+        label = (PERIOD_META.get(p) or {}).get("label", p)
+        try:
+            # 日线只拉一次：1d 周期直接复用上面的 daily_fetched
+            fetched = daily_fetched if p == "1d" else fetch_index_period_klines(std_code, p, count=250)
+            if not fetched or not fetched.get("bars"):
+                periods_out[p] = {
+                    "ok": False,
+                    "period": p,
+                    "period_label": label,
+                    "error": "no_data",
+                    "message": "该周期数据源暂未返回",
+                }
+                continue
+
+            full_bars: list[dict[str, Any]] = fetched["bars"]
+            closes = [float(b["close"]) for b in full_bars]
+            macd_full = compute_macd_series(closes)
+            period_result = analyze_period_macd_divergence(full_bars, period=p)
+            period_results[p] = period_result
+
+            bars_out, macd_out = _slice_chart_series(full_bars, macd_full, limit_i)
+            mini_bars_out, mini_macd_out = _slice_chart_series(full_bars, macd_full, mini_i)
+
+            cross_idx, cross_type = _last_macd_cross(macd_full["dif"], macd_full["dea"])
+            cross_time = full_bars[cross_idx]["time"] if cross_idx is not None else "—"
+
+            sig = _build_period_signal(p, period_result)
+            if sig:
+                all_signals.append(sig)
+
+            periods_out[p] = {
+                "ok": True,
+                "period": p,
+                "period_label": label,
+                "source": fetched.get("source") or "—",
+                "bars": bars_out,
+                "macd": macd_out,
+                "mini_bars": mini_bars_out,
+                "mini_macd": mini_macd_out,
+                "markers": {
+                    "p1": {
+                        "t": period_result.get("p1_time") or "—",
+                        "price": period_result.get("p1_price"),
+                        "dif": period_result.get("p1_dif"),
+                    },
+                    "p2": {
+                        "t": period_result.get("p2_time") or "—",
+                        "price": period_result.get("p2_price"),
+                        "dif": period_result.get("p2_dif"),
+                    },
+                    "cross": {"t": cross_time, "type": cross_type},
+                },
+                # levels 在六周期跑完后统一填（黄金分割位共用）
+                "levels": {},
+                "signals": [sig] if sig else [],
+            }
+        except Exception as exc:  # noqa: BLE001 - 单周期失败不影响其他周期
+            logger.warning("[index_macd] bundle period {} {} failed: {}", std_code, p, exc)
+            periods_out[p] = {
+                "ok": False,
+                "period": p,
+                "period_label": label,
+                "error": "fetch_failed",
+                "message": "该周期数据暂未返回",
+            }
+
+    try:
+        confluence = compute_daily_confluence(daily_bars, period_results)
+        fib = confluence.get("fibonacci_retracement") or {}
+    except Exception as exc:  # noqa: BLE001 - 共振位失败也不拖垮信号与 K 线
+        logger.warning("[index_macd] bundle confluence {} failed: {}", std_code, exc)
+        fib = {}
+    for p, entry in periods_out.items():
+        if not entry.get("ok"):
+            continue
+        result = period_results.get(p) or {}
+        entry["levels"] = {
+            "fib_0382": fib.get("fib_0382"),
+            "fib_0500": fib.get("fib_0500"),
+            "fib_0618": fib.get("fib_0618"),
+            "swing_high": fib.get("swing_high"),
+            "swing_low": fib.get("swing_low"),
+            "invalidation": result.get("invalidation_price"),
+        }
+
+    # 同一周期只保留一个（analyze 本就每周期最多一个，这里做防御性去重）
+    seen_periods: set[str] = set()
+    signals: list[dict[str, Any]] = []
+    for s in all_signals:
+        if s["period"] in seen_periods:
+            continue
+        seen_periods.add(s["period"])
+        signals.append(s)
+    signals.sort(key=lambda s: str(s.get("t") or ""))
+
+    ok = any(entry.get("ok") for entry in periods_out.values())
+    bundle: dict[str, Any] = {
+        "ok": ok,
+        "code": std_code,
+        "name": name,
+        "signals": signals,
+        "periods": periods_out,
+    }
+    if not ok:
+        bundle["error"] = "no_data"
+        bundle["message"] = "六周期数据源均未返回"
+
+    if ok:
+        with _CACHE_LOCK:
+            _BUNDLE_CACHE[cache_key] = (now_mono + BUNDLE_CACHE_TTL_SECONDS, bundle)
+    return bundle
 
 
 def _build_render_hints(

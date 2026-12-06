@@ -170,6 +170,46 @@ interface ChartResponse {
   meta?: { alert_level?: string; direction?: string; expected_duration?: string }
 }
 
+/** 后端 `/chart-bundle` 派生的大白话信号（周顶 / 日底 / 60分顶…） */
+export interface MacdSignal {
+  period: string
+  period_label?: string
+  tag: string
+  kind: 'top' | 'bottom' | string
+  state: 'confirmed' | 'brewing' | string
+  t: string
+  price: number
+  p1_t?: string | null
+  p1_price?: number | null
+  dif?: number | null
+}
+
+export interface BundlePeriod {
+  ok: boolean
+  period: string
+  period_label?: string
+  source?: string
+  bars?: ChartBar[]
+  macd?: { dif: number[]; dea: number[]; hist: number[] }
+  mini_bars?: ChartBar[]
+  mini_macd?: { dif: number[]; dea: number[]; hist: number[] }
+  markers?: ChartResponse['markers']
+  levels?: ChartResponse['levels']
+  signals?: MacdSignal[]
+  error?: string
+  message?: string
+}
+
+export interface ChartBundle {
+  ok: boolean
+  error?: string
+  message?: string
+  code?: string
+  name?: string
+  signals?: MacdSignal[]
+  periods?: Record<string, BundlePeriod>
+}
+
 // ── 工具函数 ────────────────────────────────────────────────────────
 function num(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null
@@ -212,6 +252,138 @@ async function loadChart(code: string, period: string, signal?: AbortSignal): Pr
   const data = (await res.json()) as ChartResponse
   if (data?.ok) chartCache.set(key, { at: Date.now(), data })
   return data
+}
+
+// 多周期包：5 分钟内存缓存，同一指数切换周期不重复打接口
+const bundleCache = new Map<string, { at: number; data: ChartBundle }>()
+
+async function loadBundle(
+  code: string,
+  limit = 120,
+  miniLimit = 60,
+  signal?: AbortSignal,
+): Promise<ChartBundle> {
+  const key = `${code}|${limit}|${miniLimit}`
+  const hit = bundleCache.get(key)
+  if (hit && Date.now() - hit.at < CHART_CACHE_MS) return hit.data
+
+  const token = typeof window !== 'undefined' ? localStorage.getItem('hunter_token') || '' : ''
+  const res = await fetch(
+    `/api/market/index-macd-divergence/chart-bundle?code=${encodeURIComponent(code)}&limit=${limit}&mini_limit=${miniLimit}`,
+    { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const data = (await res.json()) as ChartBundle
+  if (data?.ok) bundleCache.set(key, { at: Date.now(), data })
+  return data
+}
+
+// ── 信号落图工具（纯函数） ─────────────────────────────────────────
+const PERIOD_RANK: Record<string, number> = { '1w': 6, '1d': 5, '60m': 4, '30m': 3, '15m': 2, '5m': 1 }
+const MINI_ORDER = ['1w', '1d', '60m', '30m', '15m', '5m']
+
+function dayOf(t: unknown): string {
+  const s = String(t ?? '')
+  return s.length >= 10 ? s.slice(0, 10) : s
+}
+
+function monthDay(t: unknown): string {
+  const s = dayOf(t)
+  return s.length >= 10 ? s.slice(5, 10) : s
+}
+
+function escHtml(v: unknown): string {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+interface AlignedSignal {
+  sig: MacdSignal
+  bar: ChartBar
+  barIndex: number
+}
+
+/**
+ * 把信号落到当前图的 K 线上：
+ * 1) 时间完全相同；2) 日期部分完全相同；3) 最后一根日期 ≤ 信号日期；都对不上就跳过（不硬贴）。
+ * 同一周期同一日期只留一个。
+ */
+function alignSignalsToBars(bars: ChartBar[], signals: MacdSignal[]): AlignedSignal[] {
+  if (!bars.length || !signals.length) return []
+  const dates = bars.map((b) => dayOf(b.t))
+  const out: AlignedSignal[] = []
+  const seen = new Set<string>()
+  for (const sig of signals) {
+    const sigTime = String(sig.t ?? '')
+    const sigDay = dayOf(sigTime)
+    if (!sigDay) continue
+    let idx = bars.findIndex((b) => String(b.t) === sigTime)
+    if (idx < 0) idx = dates.indexOf(sigDay)
+    if (idx < 0) {
+      for (let i = dates.length - 1; i >= 0; i--) {
+        if (dates[i] && dates[i] <= sigDay) {
+          idx = i
+          break
+        }
+      }
+    }
+    if (idx < 0) continue
+    const key = `${sig.period}|${sigDay}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ sig, bar: bars[idx], barIndex: idx })
+  }
+  return out
+}
+
+/** 主图最多 8 个：大周期优先、已确认优先、时间新优先。 */
+function selectMarkerSignals(aligned: AlignedSignal[]): AlignedSignal[] {
+  return [...aligned]
+    .sort((a, b) => {
+      const conf = (b.sig.state === 'confirmed' ? 1 : 0) - (a.sig.state === 'confirmed' ? 1 : 0)
+      if (conf) return conf
+      const rank = (PERIOD_RANK[b.sig.period] || 0) - (PERIOD_RANK[a.sig.period] || 0)
+      if (rank) return rank
+      return String(b.sig.t).localeCompare(String(a.sig.t))
+    })
+    .slice(0, 8)
+}
+
+function signalMarkPointData(aligned: AlignedSignal[], maxCount: number): any[] {
+  const chosen = aligned.slice(0, maxCount)
+  // 同一根 K 线上可能同时出现多个周期的信号：按「同 bar + 同方向」横向错开，避免叠在一起
+  const totals = new Map<string, number>()
+  for (const a of chosen) {
+    const k = `${a.barIndex}|${a.sig.kind}`
+    totals.set(k, (totals.get(k) || 0) + 1)
+  }
+  const seen = new Map<string, number>()
+  return chosen.map(({ sig, bar, barIndex }) => {
+    const top = sig.kind === 'top'
+    const color = top ? HUNTER.UP : HUNTER.DN
+    const label = `${sig.tag}${sig.state === 'confirmed' ? '' : '·孕育'}`
+    const key = `${barIndex}|${sig.kind}`
+    const i = seen.get(key) || 0
+    seen.set(key, i + 1)
+    const n = totals.get(key) || 1
+    const dx = n > 1 ? Math.round((i - (n - 1) / 2) * 48) : 0
+    const confirmed = sig.state === 'confirmed'
+    return {
+      name: label,
+      coord: [bar.t, top ? bar.h : bar.l],
+      symbol: 'roundRect',
+      symbolSize: [label.length >= 4 ? 46 : 38, 18],
+      symbolOffset: [dx, top ? -18 : 18],
+      itemStyle: confirmed
+        ? { color, borderColor: color, borderWidth: 1 }
+        : { color: '#fff', borderColor: color, borderWidth: 1.5 },
+      label: { formatter: label, color: confirmed ? '#fff' : color, fontSize: 9, fontWeight: 600 },
+      sigDetail: `${escHtml(sig.tag)} · ${confirmed ? '已确认' : '孕育中'}<br/>${escHtml(sig.t)} · ${fmt(sig.price)} · DIF ${fmt(sig.dif, 3)}`,
+    }
+  })
 }
 
 // ── 1. 结论条 ──────────────────────────────────────────────────────
@@ -340,7 +512,7 @@ function DivergenceMatrix({
 }
 
 // ── 4. K 线 + MACD 主图 ────────────────────────────────────────────
-function buildKlineOption(data: ChartResponse): any {
+function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selectedPeriod?: string): any {
   const bars = data.bars || []
   const times = bars.map((b) => b.t)
   const closes = bars.map((b) => b.c)
@@ -348,7 +520,7 @@ function buildKlineOption(data: ChartResponse): any {
   const timeSet = new Set(times)
 
   const candle = bars.map((b) => [b.o, b.c, b.l, b.h])
-  const volBars = bars.map((b, i) => ({
+  const volBars = bars.map((b) => ({
     value: b.v ?? null,
     itemStyle: { color: b.c >= b.o ? HUNTER.UP : HUNTER.DN, opacity: 0.55 },
   }))
@@ -357,6 +529,11 @@ function buildKlineOption(data: ChartResponse): any {
     itemStyle: { color: v >= 0 ? HUNTER.UP : HUNTER.DN },
   }))
 
+  // 当前周期自己的信号：markLine 只写「周顶确认 / 周底孕育」，P1/P2 点位与 DIF 只进 tooltip
+  const selfSignal = selectedPeriod ? signals.find((s) => s.period === selectedPeriod) : undefined
+  const p1Label = selfSignal && selfSignal.state === 'brewing' ? `${selfSignal.tag}孕育` : ''
+  const p2Label = selfSignal && selfSignal.state === 'confirmed' ? `${selfSignal.tag}确认` : ''
+
   const markLines: any[] = []
   const p1 = data.markers?.p1
   const p2 = data.markers?.p2
@@ -364,14 +541,14 @@ function buildKlineOption(data: ChartResponse): any {
     markLines.push({
       xAxis: p1.t,
       lineStyle: { type: 'dashed', color: HUNTER.INK_F, width: 1 },
-      label: { formatter: `P1 ${fmt(p1.price)} / DIF ${fmt(p1.dif, 3)}`, position: 'insideEndTop', fontSize: 9.5, color: HUNTER.INK_S },
+      label: { show: !!p1Label, formatter: p1Label, position: 'insideEndTop', fontSize: 9.5, color: HUNTER.INK_S },
     })
   }
   if (p2 && timeSet.has(p2.t)) {
     markLines.push({
       xAxis: p2.t,
       lineStyle: { type: 'dashed', color: HUNTER.THEME, width: 1 },
-      label: { formatter: `P2 ${fmt(p2.price)} / DIF ${fmt(p2.dif, 3)}`, position: 'insideEndBottom', fontSize: 9.5, color: HUNTER.THEME },
+      label: { show: !!p2Label, formatter: p2Label, position: 'insideEndBottom', fontSize: 9.5, color: HUNTER.THEME },
     })
   }
   const levels = data.levels || {}
@@ -396,6 +573,32 @@ function buildKlineOption(data: ChartResponse): any {
     })
   }
 
+  // 跨周期信号：主图只标已确认（孕育只在信号带里显示），最多 8 个
+  const aligned = alignSignalsToBars(bars, signals)
+  const confirmedAligned = selectMarkerSignals(aligned.filter((a) => a.sig.state === 'confirmed'))
+  const markPointData = signalMarkPointData(confirmedAligned, 8)
+
+  // 悬浮详情：P1/P2 点位与 DIF 只在这里出现
+  const signalsByIndex = new Map<number, MacdSignal[]>()
+  for (const a of aligned) {
+    const arr = signalsByIndex.get(a.barIndex) || []
+    arr.push(a.sig)
+    signalsByIndex.set(a.barIndex, arr)
+  }
+  const tooltipFormatter = (params: any) => {
+    const arr = Array.isArray(params) ? params : [params]
+    const idx = arr?.[0]?.dataIndex
+    const bar = typeof idx === 'number' ? bars[idx] : null
+    if (!bar) return ''
+    const rows = [`<b>${escHtml(bar.t)}</b>`, `开 ${fmt(bar.o)} · 高 ${fmt(bar.h)}`, `低 ${fmt(bar.l)} · 收 ${fmt(bar.c)}`]
+    if (p1 && p1.t === bar.t) rows.push(`前次钝化点 ${fmt(p1.price)} · DIF ${fmt(p1.dif, 3)}`)
+    if (p2 && p2.t === bar.t) rows.push(`后次极值点 ${fmt(p2.price)} · DIF ${fmt(p2.dif, 3)}`)
+    for (const s of signalsByIndex.get(idx) || []) {
+      rows.push(`${escHtml(s.tag)}${s.state === 'confirmed' ? '确认' : '孕育'} · ${fmt(s.price)} · DIF ${fmt(s.dif, 3)}`)
+    }
+    return rows.join('<br/>')
+  }
+
   return {
     animation: false,
     backgroundColor: 'transparent',
@@ -407,12 +610,13 @@ function buildKlineOption(data: ChartResponse): any {
       textStyle: { fontSize: 11 },
       backgroundColor: 'rgba(255,253,249,.96)',
       borderColor: HUNTER.LINE,
+      formatter: tooltipFormatter,
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#5B5248', fontSize: 10 } },
     grid: [
-      { left: 46, right: 12, top: 10, height: '50%' },
-      { left: 46, right: 12, top: '63%', height: '16%' },
-      { left: 46, right: 12, top: '83%', height: '12%' },
+      { left: 46, right: 64, top: 10, height: '50%' },
+      { left: 46, right: 64, top: '63%', height: '16%' },
+      { left: 46, right: 64, top: '83%', height: '12%' },
     ],
     xAxis: [
       { type: 'category', data: times, gridIndex: 0, boundaryGap: true, axisLabel: { show: false }, axisLine: { lineStyle: { color: HUNTER.LINE } }, axisTick: { show: false } },
@@ -440,8 +644,17 @@ function buildKlineOption(data: ChartResponse): any {
         xAxisIndex: 0,
         yAxisIndex: 0,
         data: candle,
+        clip: false,
         itemStyle: { color: HUNTER.UP, color0: HUNTER.DN, borderColor: HUNTER.UP, borderColor0: HUNTER.DN },
         markLine: { symbol: ['none', 'none'], silent: true, data: markLines },
+        markPoint: markPointData.length
+          ? {
+              data: markPointData,
+              tooltip: {
+                formatter: (p: any) => String(p?.data?.sigDetail || ''),
+              },
+            }
+          : undefined,
       },
       { name: 'MA5', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: ma(closes, 5), showSymbol: false, lineStyle: { width: 1, color: '#B06A32' }, itemStyle: { color: '#B06A32' } },
       { name: 'MA10', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: ma(closes, 10), showSymbol: false, lineStyle: { width: 1, color: '#3E6B8A' }, itemStyle: { color: '#3E6B8A' } },
@@ -454,43 +667,294 @@ function buildKlineOption(data: ChartResponse): any {
   }
 }
 
+// ── 4b. 信号带（主图上方，点胶囊切周期） ────────────────────────────
+function SignalBand({
+  signals,
+  selectedPeriod,
+  onSelect,
+  loading,
+  error,
+}: {
+  signals: MacdSignal[]
+  selectedPeriod: string
+  onSelect: (p: string) => void
+  loading?: boolean
+  error?: string
+}) {
+  const latest = useMemo(() => {
+    const byPeriod = new Map<string, MacdSignal>()
+    for (const s of signals) {
+      const cur = byPeriod.get(s.period)
+      if (!cur) {
+        byPeriod.set(s.period, s)
+        continue
+      }
+      const curConf = cur.state === 'confirmed'
+      const newConf = s.state === 'confirmed'
+      if ((!curConf && newConf) || (curConf === newConf && String(s.t) > String(cur.t))) {
+        byPeriod.set(s.period, s)
+      }
+    }
+    return [...byPeriod.values()].sort((a, b) => (PERIOD_RANK[b.period] || 0) - (PERIOD_RANK[a.period] || 0))
+  }, [signals])
+
+  if (!latest.length) {
+    const msg = loading ? '信号加载中…' : error ? `信号暂未返回：${error}` : '当前无确认背离，继续观察'
+    return <div style={{ fontSize: 11.5, color: HUNTER.INK_F, padding: '6px 2px' }}>{msg}</div>
+  }
+
+  return (
+    <div>
+      <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginBottom: 6 }}>信号带 · 点标签切换主图周期</div>
+      <div style={{ display: 'flex', gap: 6, overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 4 }}>
+        {latest.map((s) => {
+          const top = s.kind === 'top'
+          const confirmed = s.state === 'confirmed'
+          const color = top ? HUNTER.UP : HUNTER.DN
+          const selected = s.period === selectedPeriod
+          return (
+            <button
+              key={s.period}
+              type="button"
+              onClick={() => onSelect(s.period)}
+              title={`${s.tag} · ${s.state === 'confirmed' ? '已确认' : '孕育中'} · ${s.t} · ${fmt(s.price)}`}
+              style={{
+                flex: '0 0 auto',
+                padding: '5px 11px',
+                borderRadius: 999,
+                fontSize: 11.5,
+                fontWeight: 600,
+                fontFamily: 'inherit',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                border: selected ? `2px solid ${color}` : confirmed ? `1px solid ${color}` : `1.5px dashed ${color}`,
+                background: confirmed ? color : '#fff',
+                color: confirmed ? '#fff' : color,
+                boxShadow: selected ? `0 0 0 2px ${color}22` : 'none',
+              }}
+            >
+              {s.tag} · {monthDay(s.t)}
+              {confirmed ? '' : ' · 孕育'}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// ── 4c. 多周期小图（默认折叠） ─────────────────────────────────────
+function buildMiniOption(bars: ChartBar[], signals: MacdSignal[]): any {
+  const times = bars.map((b) => b.t)
+  const candle = bars.map((b) => [b.o, b.c, b.l, b.h])
+  const aligned = selectMarkerSignals(alignSignalsToBars(bars, signals)).slice(0, 2)
+  const mp = signalMarkPointData(aligned, 2)
+  return {
+    animation: false,
+    backgroundColor: 'transparent',
+    grid: { left: 34, right: 30, top: 14, bottom: 14 },
+    tooltip: { trigger: 'axis', confine: true, textStyle: { fontSize: 10 } },
+    xAxis: {
+      type: 'category',
+      data: times,
+      axisLabel: { show: false },
+      axisLine: { lineStyle: { color: HUNTER.LINE } },
+      axisTick: { show: false },
+    },
+    yAxis: {
+      scale: true,
+      splitNumber: 2,
+      axisLabel: { fontSize: 8, color: HUNTER.INK_F },
+      splitLine: { lineStyle: { color: '#EFECE5' } },
+      axisLine: { show: false },
+      axisTick: { show: false },
+    },
+    series: [
+      {
+        type: 'candlestick',
+        data: candle,
+        clip: false,
+        itemStyle: { color: HUNTER.UP, color0: HUNTER.DN, borderColor: HUNTER.UP, borderColor0: HUNTER.DN },
+        markPoint: mp.length
+          ? { data: mp, tooltip: { formatter: (p: any) => String(p?.data?.sigDetail || '') } }
+          : undefined,
+      },
+    ],
+  }
+}
+
+function MiniChartCard({ period, entry }: { period: string; entry?: BundlePeriod }) {
+  const label = PERIOD_LABEL[period] || period
+  const ok = !!entry?.ok
+  const bars = useMemo(() => {
+    if (!ok) return []
+    const mini = entry?.mini_bars
+    if (Array.isArray(mini) && mini.length) return mini
+    return (entry?.bars || []).slice(-60)
+  }, [entry, ok])
+  const signals = useMemo(
+    () => (ok && entry && Array.isArray(entry.signals) ? entry.signals : []),
+    [entry, ok],
+  )
+  const option = useMemo(() => (bars.length ? buildMiniOption(bars, signals) : null), [bars, signals])
+
+  const latest = signals[0]
+  const statusText = latest
+    ? `${latest.kind === 'top' ? '顶' : '底'}背离${latest.state === 'confirmed' ? '确认' : '孕育'}`
+    : '暂无确认背离'
+
+  const cardStyle: React.CSSProperties = {
+    minWidth: 0,
+    background: '#fff',
+    border: `1px solid ${HUNTER.LINE}`,
+    borderRadius: 10,
+    padding: '7px 8px',
+    boxSizing: 'border-box',
+    overflow: 'hidden',
+  }
+
+  if (!ok || !option) {
+    return (
+      <div className="macd-mini-card" style={cardStyle}>
+        <div style={{ fontSize: 10.5, fontWeight: 600, color: HUNTER.INK_S }}>{label} · 数据暂未返回</div>
+        <div style={{ height: 108, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, color: HUNTER.INK_F, textAlign: 'center', padding: 6 }}>
+          {entry?.message || '该周期数据源暂未返回'}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="macd-mini-card" style={cardStyle}>
+      <div style={{ fontSize: 10.5, fontWeight: 600, color: HUNTER.INK_S, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {label} · {statusText}
+      </div>
+      <ReactECharts option={option} style={{ height: 108, width: '100%' }} notMerge lazyUpdate opts={{ renderer: 'canvas' }} />
+    </div>
+  )
+}
+
+function MiniPeriodCharts({ bundle, loading }: { bundle: ChartBundle | null; loading: boolean }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          border: `1px solid ${HUNTER.LINE}`,
+          background: '#fff',
+          borderRadius: 10,
+          padding: '7px 12px',
+          fontSize: 12,
+          color: HUNTER.INK_S,
+          cursor: 'pointer',
+          fontFamily: 'inherit',
+        }}
+      >
+        {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+        {open ? '收起小图' : '看多周期小图'}
+      </button>
+      {open && (
+        <div style={{ marginTop: 8 }}>
+          {!bundle ? (
+            <div style={{ fontSize: 11.5, color: HUNTER.INK_F, padding: 10, background: '#F2F1EE', borderRadius: 10 }}>
+              {loading ? '多周期小图加载中…' : '多周期数据暂未返回 —'}
+            </div>
+          ) : (
+            <>
+              <div
+                className="macd-mini-grid"
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}
+              >
+                {MINI_ORDER.map((p) => (
+                  <MiniChartCard key={`${bundle.code || ''}-${p}`} period={p} entry={bundle.periods?.[p]} />
+                ))}
+              </div>
+              <style>{`@media (max-width: 640px){.macd-mini-grid{display:flex !important;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}.macd-mini-card{min-width:220px;flex:0 0 auto}}`}</style>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ── 4d. K 线 + MACD 主图（优先用多周期包，失败回退单周期接口） ─────
 function KlineMacdChart({
   code,
   period,
   periods,
   onPeriodChange,
+  bundle,
+  bundleLoading,
+  bundleError,
 }: {
   code: string
   period: string
   periods: string[]
   onPeriodChange: (p: string) => void
+  bundle: ChartBundle | null
+  bundleLoading: boolean
+  bundleError: string
 }) {
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<ChartResponse | null>(null)
   const [error, setError] = useState('')
+  const [fallbackNote, setFallbackNote] = useState('')
 
   useEffect(() => {
     let alive = true
     const ctrl = new AbortController()
+
+    if (bundleLoading) {
+      setLoading(true)
+      setError('')
+      return () => {
+        alive = false
+        ctrl.abort()
+      }
+    }
+
+    const entry = bundle?.periods?.[period]
+    if (bundle?.ok && entry?.ok && (entry.bars?.length || 0) > 0) {
+      setData({ ...(entry as BundlePeriod), ok: true, name: bundle.name, code: bundle.code, period } as ChartResponse)
+      setError('')
+      setFallbackNote('')
+      setLoading(false)
+      return () => {
+        alive = false
+        ctrl.abort()
+      }
+    }
+
+    // 多周期包整体失败或该周期失败 → 回退老的单周期接口，保证老路径可用
+    const reason = entry?.message || bundle?.message || bundleError || ''
+    setData(null)
     setLoading(true)
     setError('')
     loadChart(code, period, ctrl.signal)
       .then((res) => {
         if (!alive) return
         setData(res)
-        if (!res?.ok) setError(res?.message || res?.error || '该周期数据源暂未返回')
+        setFallbackNote(reason ? `${reason}，已回退单周期图表` : '')
+        if (!res?.ok) setError(reason || res?.message || res?.error || '该周期数据源暂未返回')
       })
       .catch((e) => {
         if (!alive || (e && e.name === 'AbortError')) return
         setData(null)
-        setError('图表数据加载失败，请稍后重试')
+        setFallbackNote(reason ? `${reason}，单周期图表也未返回` : '')
+        setError(reason || '图表数据加载失败，请稍后重试')
       })
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
       ctrl.abort()
     }
-  }, [code, period])
+  }, [code, period, bundle, bundleLoading, bundleError])
 
   const bars = data?.bars || []
   const macd = data?.macd
@@ -502,12 +966,21 @@ function KlineMacdChart({
     macd.dea?.length === bars.length &&
     (macd.hist?.length || 0) === bars.length
 
-  const option = useMemo(() => (chartValid ? buildKlineOption(data as ChartResponse) : null), [data, chartValid])
+  const signals = useMemo(() => bundle?.signals || [], [bundle])
+  const option = useMemo(
+    () => (chartValid ? buildKlineOption(data as ChartResponse, signals, period) : null),
+    [data, chartValid, signals, period],
+  )
+  const titleLabel = PERIOD_LABEL[period] || data?.period_label || period
 
   return (
     <div>
-      <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginBottom: 6 }}>
-        图 2 · {data?.name || ''} {data?.period_label || PERIOD_LABEL[period] || period} K线 + MACD
+      <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginBottom: 4 }}>
+        图 2 · {data?.name || bundle?.name || ''} · {titleLabel} K线 + MACD
+      </div>
+      <div style={{ fontSize: 10.5, color: HUNTER.INK_F, marginBottom: 6, lineHeight: 1.6 }}>
+        <span style={{ color: HUNTER.UP }}>红标=顶背离（风险）</span> ·{' '}
+        <span style={{ color: HUNTER.DN }}>绿标=底背离（机会）</span> · 空心=孕育中 · 实心=已确认
       </div>
       <div style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 6, WebkitOverflowScrolling: 'touch' }}>
         {(periods.length ? periods : PERIOD_ORDER).map((p) => (
@@ -531,6 +1004,10 @@ function KlineMacdChart({
         ))}
       </div>
 
+      {fallbackNote && !loading && (
+        <div style={{ fontSize: 10.5, color: HUNTER.INK_F, marginBottom: 4 }}>{fallbackNote}</div>
+      )}
+
       {loading && (
         <div style={{ height: 320, borderRadius: 10, background: 'linear-gradient(90deg,#F2F1EE 25%,#F7F5F0 37%,#F2F1EE 63%)', backgroundSize: '400% 100%', animation: 'macdSkeleton 1.4s ease infinite' }} />
       )}
@@ -547,7 +1024,7 @@ function KlineMacdChart({
         <div style={{ width: '100%', overflow: 'hidden' }}>
           <ReactECharts option={option} style={{ height: 320, width: '100%' }} notMerge lazyUpdate opts={{ renderer: 'canvas' }} />
           <div style={{ fontSize: 10.5, color: HUNTER.INK_F, lineHeight: 1.6 }}>
-            蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；P1/P2 与 0.382/0.5/0.618、失效位均为真实计算。
+            蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；周顶/日底等徽章来自后端背离判定，悬浮查看点位与 DIF。
             {data?.source ? ` 数据源：${data.source}` : ''}
           </div>
         </div>
@@ -791,12 +1268,40 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
   const hints = data?.render_hints
   const items = useMemo(() => (Array.isArray(data?.indices) ? data.indices : []), [data])
   const [selectedCode, setSelectedCode] = useState(hints?.focus_code || items[0]?.code || '000001.SH')
-  const [selectedPeriod, setSelectedPeriod] = useState(hints?.focus_period || '60m')
+  const [selectedPeriod, setSelectedPeriod] = useState('1d')
   const [showDiag, setShowDiag] = useState(false)
+  /** 多周期包：跨周期信号 + 六周期 K 线（主图 / 信号带 / 小图共用一次请求） */
+  const [bundle, setBundle] = useState<ChartBundle | null>(null)
+  const [bundleLoading, setBundleLoading] = useState(true)
+  const [bundleError, setBundleError] = useState('')
   /** 生成完整报告时的按钮 loading · 取图失败不阻断（HTML 走灰块占位） */
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState('')
   const [reportNotice, setReportNotice] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    const ctrl = new AbortController()
+    setBundleLoading(true)
+    setBundleError('')
+    setBundle(null)
+    loadBundle(selectedCode, 120, 60, ctrl.signal)
+      .then((res) => {
+        if (!alive) return
+        setBundle(res)
+        if (!res?.ok) setBundleError(res?.message || res?.error || '多周期数据暂未返回')
+      })
+      .catch((e) => {
+        if (!alive || (e && e.name === 'AbortError')) return
+        setBundle(null)
+        setBundleError('多周期数据加载失败，已回退单周期图表')
+      })
+      .finally(() => alive && setBundleLoading(false))
+    return () => {
+      alive = false
+      ctrl.abort()
+    }
+  }, [selectedCode])
 
   const selectedItem = useMemo(() => items.find((it) => it.code === selectedCode) || items[0], [items, selectedCode])
   const periods = hints?.chart_periods?.length ? hints.chart_periods : [...PERIOD_ORDER]
@@ -815,16 +1320,34 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
     try {
       const focusCode = hints?.focus_code || items[0]?.code || ''
       const focusPeriod = hints?.focus_period || '60m'
+      let reportBundle: ChartBundle | null = null
       let chart: ChartResponse | null = null
       if (focusCode) {
+        // 优先多周期包；失败再回退单周期 /chart（老路径保证可用）
         try {
-          chart = await loadChart(focusCode, focusPeriod)
+          reportBundle = bundle && bundle.code === focusCode ? bundle : await loadBundle(focusCode, 120, 60)
         } catch {
-          chart = null // 不阻断 · HTML 用占位
+          reportBundle = null
+        }
+        const entry = reportBundle?.periods?.[focusPeriod]
+        if (reportBundle?.ok && entry?.ok && (entry.bars?.length || 0) > 0) {
+          chart = {
+            ...(entry as BundlePeriod),
+            ok: true,
+            name: reportBundle.name,
+            code: reportBundle.code,
+            period: focusPeriod,
+          } as ChartResponse
+        } else {
+          try {
+            chart = await loadChart(focusCode, focusPeriod)
+          } catch {
+            chart = null // 不阻断 · HTML 用占位
+          }
         }
       }
-      const md = buildMacdReportMarkdown(data, turnText)
-      const html = buildMacdReportHtml(data, chart, turnText)
+      const md = buildMacdReportMarkdown(data, turnText, reportBundle)
+      const html = buildMacdReportHtml(data, chart, turnText, reportBundle)
       if (!onOpenReport) throw new Error('当前页面未提供报告面板')
       onOpenReport(html, messageId || '', 'html', `大盘背离诊断 · ${data.scan_time || ''}`, md)
     } catch (e: any) {
@@ -837,7 +1360,10 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
   const handleDownloadMd = () => {
     setReportError('')
     try {
-      const md = buildMacdReportMarkdown(data, turnText)
+      const focusCode = hints?.focus_code || ''
+      // 只能复用已加载、且与聚焦指数一致的 bundle；不额外发请求，避免下载按钮变慢
+      const mdBundle = bundle && bundle.code === focusCode ? bundle : null
+      const md = buildMacdReportMarkdown(data, turnText, mdBundle)
       downloadReport(md, { sessionTitle: '大盘背离诊断' })
       setReportNotice('Markdown 已开始下载')
       setTimeout(() => setReportNotice(''), 3000)
@@ -882,12 +1408,23 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
             setSelectedPeriod(period)
           }}
         />
+        <SignalBand
+          signals={bundle?.signals || []}
+          selectedPeriod={selectedPeriod}
+          onSelect={setSelectedPeriod}
+          loading={bundleLoading}
+          error={bundleError}
+        />
         <KlineMacdChart
           code={selectedCode}
           period={selectedPeriod}
           periods={periods}
           onPeriodChange={setSelectedPeriod}
+          bundle={bundle}
+          bundleLoading={bundleLoading}
+          bundleError={bundleError}
         />
+        <MiniPeriodCharts bundle={bundle} loading={bundleLoading} />
 
         <div>
           <button

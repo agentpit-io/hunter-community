@@ -158,3 +158,172 @@ def test_truth_context_length_and_hard_constraint_live():
     body = r.json()
     assert body["ok"] is True
     assert len(body["truth_context"]) <= 1500
+
+
+# ─────────────────────────────────────────────────────────────────────
+# 多周期信号包（P0）：_build_period_signal 状态映射 + chart-bundle 契约
+# ─────────────────────────────────────────────────────────────────────
+
+from datetime import date, timedelta
+
+import pytest
+
+from app.services import index_macd_divergence as imd
+from app.services.index_macd_divergence import (
+    SUPPORTED_PERIODS,
+    _build_period_signal,
+    build_index_macd_chart_bundle,
+)
+
+
+def _make_result(
+    status: str,
+    *,
+    p1_time: str = "2026-10-31",
+    p1_price: float | None = 3880.12,
+    p1_dif: float | None = 1.234,
+    p2_time: str = "2026-11-28",
+    p2_price: float | None = 3912.34,
+    p2_dif: float | None = -2.345,
+):
+    return {
+        "status": status,
+        "p1_time": p1_time,
+        "p1_price": p1_price,
+        "p1_dif": p1_dif,
+        "p2_time": p2_time,
+        "p2_price": p2_price,
+        "p2_dif": p2_dif,
+    }
+
+
+def test_period_signal_status_to_tag():
+    """状态 → 大白话标签：顶/底 × 周期；已确认落在 P2。"""
+    weekly_top = _build_period_signal("1w", _make_result("BEARISH_CONFIRMED"))
+    assert weekly_top is not None
+    assert weekly_top["tag"] == "周顶"
+    assert weekly_top["kind"] == "top"
+    assert weekly_top["state"] == "confirmed"
+    assert weekly_top["t"] == "2026-11-28"
+    assert weekly_top["price"] == pytest.approx(3912.34)
+    assert weekly_top["dif"] == pytest.approx(-2.345)
+
+    daily_bottom = _build_period_signal("1d", _make_result("BULLISH_CONFIRMED"))
+    assert daily_bottom is not None
+    assert daily_bottom["tag"] == "日底"
+    assert daily_bottom["kind"] == "bottom"
+    assert daily_bottom["t"] == "2026-11-28"
+
+    hourly_top = _build_period_signal("60m", _make_result("BEARISH_CONFIRMED"))
+    assert hourly_top is not None
+    assert hourly_top["tag"] == "60分顶"
+
+
+def test_period_signal_brewing_uses_p1():
+    """孕育中：用 P1 时间与价位，state=brewing。"""
+    sig = _build_period_signal("1d", _make_result("BEARISH_BREWING"))
+    assert sig is not None
+    assert sig["state"] == "brewing"
+    assert sig["tag"] == "日顶"
+    assert sig["t"] == "2026-10-31"
+    assert sig["price"] == pytest.approx(3880.12)
+    assert sig["dif"] == pytest.approx(1.234)
+    assert sig["p1_t"] == "2026-10-31"
+
+
+def test_period_signal_neutral_and_unavailable_is_none():
+    """NEUTRAL_* / UNAVAILABLE 一律不产出信号。"""
+    assert _build_period_signal("1d", _make_result("NEUTRAL_BULL")) is None
+    assert _build_period_signal("1d", _make_result("NEUTRAL_BEAR")) is None
+    assert _build_period_signal("1d", _make_result("UNAVAILABLE")) is None
+
+
+def test_period_signal_missing_p2_time_is_none():
+    """确认信号缺 P2 时间 / 为 `—` / 缺价格时不硬贴。"""
+    assert _build_period_signal("1w", _make_result("BEARISH_CONFIRMED", p2_time="")) is None
+    assert _build_period_signal("1w", _make_result("BEARISH_CONFIRMED", p2_time="—")) is None
+    assert _build_period_signal("1w", _make_result("BEARISH_CONFIRMED", p2_price=None)) is None
+    # 孕育缺 P1 同理
+    assert _build_period_signal("1w", _make_result("BEARISH_BREWING", p1_time="—")) is None
+    assert _build_period_signal("1w", _make_result("BEARISH_BREWING", p1_price=None)) is None
+
+
+def _fake_bars(n: int = 60) -> list[dict]:
+    base = date(2026, 1, 1)
+    bars = []
+    for i in range(n):
+        d = base + timedelta(days=i)
+        bars.append(
+            {
+                "time": d.isoformat(),
+                "open": 100.0 + i,
+                "high": 101.5 + i,
+                "low": 99.0 + i,
+                "close": 100.8 + i,
+                "volume": 1000.0 + i,
+            }
+        )
+    return bars
+
+
+def test_bundle_period_keys_and_failure_isolation(monkeypatch):
+    """六周期键齐全；单周期失败不拖垮其他周期；signals 不含中性。"""
+    imd.clear_index_kline_cache()
+
+    def fake_fetch(code, period, count=250):
+        if period == "5m":
+            return None  # 模拟该周期数据源未返回
+        return {"source": "fake-source", "bars": _fake_bars(), "quote": {}}
+
+    def fake_analyze(bars, period="60m"):
+        status = "BEARISH_CONFIRMED" if period == "1d" else "NEUTRAL_BULL"
+        return {
+            "period": period,
+            "period_label": period,
+            "status": status,
+            "p1_time": "2026-02-01",
+            "p1_price": 100.0,
+            "p1_dif": 1.0,
+            "p2_time": "2026-02-20",
+            "p2_price": 110.0,
+            "p2_dif": 0.5,
+            "invalidation_price": 90.0,
+        }
+
+    monkeypatch.setattr(imd, "fetch_index_period_klines", fake_fetch)
+    monkeypatch.setattr(imd, "analyze_period_macd_divergence", fake_analyze)
+
+    bundle = build_index_macd_chart_bundle("000001.SH", limit=120, mini_limit=60)
+    assert bundle["ok"] is True
+    assert bundle["code"] == "000001.SH"
+    assert bundle["name"]
+    assert set(bundle["periods"].keys()) == set(SUPPORTED_PERIODS)
+
+    # 失败周期只标记自己
+    assert bundle["periods"]["5m"]["ok"] is False
+    assert bundle["periods"]["5m"]["message"]
+    # 其他周期照常返回，且 MACD 与 K 线等长
+    for p in SUPPORTED_PERIODS:
+        entry = bundle["periods"][p]
+        if p == "5m":
+            continue
+        assert entry["ok"] is True
+        assert len(entry["bars"]) == len(entry["macd"]["dif"]) == len(entry["macd"]["dea"]) == len(entry["macd"]["hist"])
+        assert len(entry["mini_bars"]) <= 60
+        assert len(entry["mini_bars"]) == len(entry["mini_macd"]["dif"])
+
+    # 中性周期不产出信号；只有 1d 的顶背离确认
+    assert [s["period"] for s in bundle["signals"]] == ["1d"]
+    assert bundle["signals"][0]["tag"] == "日顶"
+    assert bundle["signals"][0]["state"] == "confirmed"
+    assert bundle["periods"]["1d"]["signals"][0]["tag"] == "日顶"
+    assert bundle["periods"]["1w"]["signals"] == []
+
+    imd.clear_index_kline_cache()
+
+
+def test_bundle_unknown_index():
+    """未知指数不返回假数据。"""
+    bundle = build_index_macd_chart_bundle("NOT_AN_INDEX")
+    assert bundle["ok"] is False
+    assert bundle["error"] == "unknown_index"

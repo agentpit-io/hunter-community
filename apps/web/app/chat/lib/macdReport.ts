@@ -321,7 +321,115 @@ function chartReason(chart: any): string {
   return text(chart.message || chart.error || '图表数据暂未返回')
 }
 
-function buildKlineOption(data: ChartLike): any {
+// ── 跨周期信号（周顶 / 日底 / 60分顶…）落图 ─────────────────────
+interface ReportSignal {
+  period: string
+  tag: string
+  kind: string
+  state: string
+  t: string
+  price: number
+  p1_t?: string | null
+  p1_price?: number | null
+  dif?: number | null
+  period_label?: string
+}
+
+const PERIOD_RANK: Record<string, number> = { '1w': 6, '1d': 5, '60m': 4, '30m': 3, '15m': 2, '5m': 1 }
+
+function dayOf(t: unknown): string {
+  const s = String(t ?? '')
+  return s.length >= 10 ? s.slice(0, 10) : s
+}
+
+function alignSignalsToBars(
+  bars: Array<{ t: string; h: number; l: number }>,
+  signals: ReportSignal[],
+): Array<{ sig: ReportSignal; barIndex: number }> {
+  if (!bars.length || !signals.length) return []
+  const dates = bars.map((b) => dayOf(b.t))
+  const out: Array<{ sig: ReportSignal; barIndex: number }> = []
+  const seen = new Set<string>()
+  for (const sig of signals) {
+    const sigTime = String(sig.t ?? '')
+    const sigDay = dayOf(sigTime)
+    if (!sigDay) continue
+    let idx = bars.findIndex((b) => String(b.t) === sigTime)
+    if (idx < 0) idx = dates.indexOf(sigDay)
+    if (idx < 0) {
+      for (let i = dates.length - 1; i >= 0; i--) {
+        if (dates[i] && dates[i] <= sigDay) {
+          idx = i
+          break
+        }
+      }
+    }
+    if (idx < 0) continue
+    const key = `${sig.period}|${sigDay}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ sig, barIndex: idx })
+  }
+  return out
+}
+
+function selectReportSignals(
+  aligned: Array<{ sig: ReportSignal; barIndex: number }>,
+  maxCount: number,
+): Array<{ sig: ReportSignal; barIndex: number }> {
+  return [...aligned]
+    .sort((a, b) => {
+      const conf = (b.sig.state === 'confirmed' ? 1 : 0) - (a.sig.state === 'confirmed' ? 1 : 0)
+      if (conf) return conf
+      const rank = (PERIOD_RANK[b.sig.period] || 0) - (PERIOD_RANK[a.sig.period] || 0)
+      if (rank) return rank
+      return String(b.sig.t).localeCompare(String(a.sig.t))
+    })
+    .slice(0, maxCount)
+}
+
+function reportMarkPointData(
+  bars: Array<{ t: string; h: number; l: number }>,
+  aligned: Array<{ sig: ReportSignal; barIndex: number }>,
+): any[] {
+  // 同一根 K 线上多个周期信号：按「同 bar + 同方向」横向错开
+  const totals = new Map<string, number>()
+  for (const a of aligned) {
+    const k = `${a.barIndex}|${a.sig.kind}`
+    totals.set(k, (totals.get(k) || 0) + 1)
+  }
+  const seen = new Map<string, number>()
+  return aligned.map(({ sig, barIndex }) => {
+    const bar = bars[barIndex]
+    const top = sig.kind === 'top'
+    const color = top ? C.up : C.dn
+    const label = `${sig.tag}${sig.state === 'confirmed' ? '' : '·孕育'}`
+    const key = `${barIndex}|${sig.kind}`
+    const i = seen.get(key) || 0
+    seen.set(key, i + 1)
+    const n = totals.get(key) || 1
+    const dx = n > 1 ? Math.round((i - (n - 1) / 2) * 48) : 0
+    const confirmed = sig.state === 'confirmed'
+    return {
+      name: label,
+      coord: [bar.t, top ? bar.h : bar.l],
+      symbol: 'roundRect',
+      symbolSize: [label.length >= 4 ? 46 : 38, 18],
+      symbolOffset: [dx, top ? -18 : 18],
+      itemStyle: confirmed
+        ? { color, borderColor: color, borderWidth: 1 }
+        : { color: '#fff', borderColor: color, borderWidth: 1.5 },
+      label: { formatter: label, color: confirmed ? '#fff' : color, fontSize: 9, fontWeight: 600 },
+      sigDetail: `${sig.tag} · ${confirmed ? '已确认' : '孕育中'}<br/>${esc(sig.t)} · ${fmt(sig.price)} · DIF ${fmt(sig.dif, 3)}`,
+    }
+  })
+}
+
+function bundleSignals(bundle: any): ReportSignal[] {
+  return bundle && Array.isArray(bundle.signals) ? (bundle.signals as ReportSignal[]) : []
+}
+
+function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selectedPeriod?: string): any {
   const bars = data.bars || []
   const times = bars.map((b) => b.t)
   const closes = bars.map((b) => b.c)
@@ -338,6 +446,10 @@ function buildKlineOption(data: ChartLike): any {
     itemStyle: { color: v >= 0 ? C.up : C.dn },
   }))
 
+  const selfSignal = selectedPeriod ? signals.find((s) => s.period === selectedPeriod) : undefined
+  const p1Label = selfSignal && selfSignal.state === 'brewing' ? `${selfSignal.tag}孕育` : ''
+  const p2Label = selfSignal && selfSignal.state === 'confirmed' ? `${selfSignal.tag}确认` : ''
+
   const markLines: any[] = []
   const p1 = data.markers?.p1
   const p2 = data.markers?.p2
@@ -345,14 +457,14 @@ function buildKlineOption(data: ChartLike): any {
     markLines.push({
       xAxis: p1.t,
       lineStyle: { type: 'dashed', color: C.inkF, width: 1 },
-      label: { formatter: `P1 ${fmt(p1.price)} / DIF ${fmt(p1.dif, 3)}`, position: 'insideEndTop', fontSize: 9.5, color: C.inkS },
+      label: { show: !!p1Label, formatter: p1Label, position: 'insideEndTop', fontSize: 9.5, color: C.inkS },
     })
   }
   if (p2 && timeSet.has(p2.t)) {
     markLines.push({
       xAxis: p2.t,
       lineStyle: { type: 'dashed', color: C.theme, width: 1 },
-      label: { formatter: `P2 ${fmt(p2.price)} / DIF ${fmt(p2.dif, 3)}`, position: 'insideEndBottom', fontSize: 9.5, color: C.theme },
+      label: { show: !!p2Label, formatter: p2Label, position: 'insideEndBottom', fontSize: 9.5, color: C.theme },
     })
   }
   const levels = data.levels || {}
@@ -377,6 +489,31 @@ function buildKlineOption(data: ChartLike): any {
     })
   }
 
+  // 跨周期信号：只标已确认，最多 8 个
+  const aligned = alignSignalsToBars(bars, signals)
+  const confirmed = selectReportSignals(aligned.filter((a) => a.sig.state === 'confirmed'), 8)
+  const markPointData = reportMarkPointData(bars, confirmed)
+
+  const signalsByIndex = new Map<number, ReportSignal[]>()
+  for (const a of aligned) {
+    const arr = signalsByIndex.get(a.barIndex) || []
+    arr.push(a.sig)
+    signalsByIndex.set(a.barIndex, arr)
+  }
+  const tooltipFormatter = (params: any) => {
+    const arr = Array.isArray(params) ? params : [params]
+    const idx = arr?.[0]?.dataIndex
+    const bar = typeof idx === 'number' ? bars[idx] : null
+    if (!bar) return ''
+    const rows = [`<b>${esc(bar.t)}</b>`, `开 ${fmt(bar.o)} · 高 ${fmt(bar.h)}`, `低 ${fmt(bar.l)} · 收 ${fmt(bar.c)}`]
+    if (p1 && p1.t === bar.t) rows.push(`前次钝化点 ${fmt(p1.price)} · DIF ${fmt(p1.dif, 3)}`)
+    if (p2 && p2.t === bar.t) rows.push(`后次极值点 ${fmt(p2.price)} · DIF ${fmt(p2.dif, 3)}`)
+    for (const s of signalsByIndex.get(idx) || []) {
+      rows.push(`${esc(s.tag)}${s.state === 'confirmed' ? '确认' : '孕育'} · ${fmt(s.price)} · DIF ${fmt(s.dif, 3)}`)
+    }
+    return rows.join('<br/>')
+  }
+
   return {
     animation: false,
     backgroundColor: 'transparent',
@@ -388,12 +525,13 @@ function buildKlineOption(data: ChartLike): any {
       textStyle: { fontSize: 11 },
       backgroundColor: 'rgba(255,253,249,.96)',
       borderColor: C.line,
+      formatter: tooltipFormatter,
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#5B5248', fontSize: 10 } },
     grid: [
-      { left: 48, right: 14, top: 12, height: '50%' },
-      { left: 48, right: 14, top: '64%', height: '15%' },
-      { left: 48, right: 14, top: '84%', height: '11%' },
+      { left: 48, right: 64, top: 12, height: '50%' },
+      { left: 48, right: 64, top: '64%', height: '15%' },
+      { left: 48, right: 64, top: '84%', height: '11%' },
     ],
     xAxis: [
       { type: 'category', data: times, gridIndex: 0, boundaryGap: true, axisLabel: { show: false }, axisLine: { lineStyle: { color: C.line } }, axisTick: { show: false } },
@@ -421,8 +559,12 @@ function buildKlineOption(data: ChartLike): any {
         xAxisIndex: 0,
         yAxisIndex: 0,
         data: candle,
+        clip: false,
         itemStyle: { color: C.up, color0: C.dn, borderColor: C.up, borderColor0: C.dn },
         markLine: { symbol: ['none', 'none'], silent: true, data: markLines },
+        markPoint: markPointData.length
+          ? { data: markPointData, tooltip: { formatter: (p: any) => String(p?.data?.sigDetail || '') } }
+          : undefined,
       },
       { name: 'MA5', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: ma(closes, 5), showSymbol: false, lineStyle: { width: 1, color: '#B06A32' }, itemStyle: { color: '#B06A32' } },
       { name: 'MA10', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: ma(closes, 10), showSymbol: false, lineStyle: { width: 1, color: '#3E6B8A' }, itemStyle: { color: '#3E6B8A' } },
@@ -519,7 +661,7 @@ function invalidationLines(ctx: FocusContext): Array<[string, string]> {
 }
 
 // ── Markdown ────────────────────────────────────────────────────
-export function buildMacdReportMarkdown(data: any, turnText?: string): string {
+export function buildMacdReportMarkdown(data: any, turnText?: string, bundle?: any): string {
   const ctx = buildContext(data)
   const scanTime = text(data?.scan_time)
   const generated = nowCst()
@@ -587,8 +729,27 @@ export function buildMacdReportMarkdown(data: any, turnText?: string): string {
   lines.push(`| 有效期 | ${mdCell(ctx.hints.expected_duration)} |`)
   lines.push('')
 
-  // 四、各指数摘要
-  lines.push('## 四、各指数摘要')
+  // 四、信号清单（周顶 / 日底 / 60分顶…）
+  lines.push('## 四、信号清单')
+  lines.push('')
+  const signList = bundleSignals(bundle)
+  if (!bundle) {
+    lines.push('> 跨周期信号暂未返回（多周期包接口未返回数据）。')
+  } else if (!signList.length) {
+    lines.push('> 当前无确认背离，继续观察。')
+  } else {
+    lines.push('| 周期 | 标签 | 状态 | 时间 | 价位 |')
+    lines.push('| --- | --- | --- | --- | --- |')
+    for (const s of signList) {
+      lines.push(
+        `| ${mdCell(PERIOD_LABEL[s.period] || s.period)} | ${mdCell(s.tag)} | ${s.state === 'confirmed' ? '已确认' : '孕育中'} | ${mdCell(s.t)} | ${fmt(s.price)} |`,
+      )
+    }
+  }
+  lines.push('')
+
+  // 五、各指数摘要
+  lines.push('## 五、各指数摘要')
   lines.push('')
   lines.push('| 指数 | 点位 | 涨跌幅 | 预警等级 | 齿轮诊断 | 有效期 |')
   lines.push('| --- | --- | --- | --- | --- | --- |')
@@ -606,7 +767,7 @@ export function buildMacdReportMarkdown(data: any, turnText?: string): string {
   // 五、模型结论
   const turn = typeof turnText === 'string' ? turnText.trim() : ''
   if (turn) {
-    lines.push('## 五、模型结论')
+    lines.push('## 六、模型结论')
     lines.push('')
     lines.push(turn)
     lines.push('')
@@ -725,13 +886,32 @@ function focusSection(ctx: FocusContext): string {
 </div>`
 }
 
-function klineSection(chart: any): string {
+function klineSection(chart: any, signals: ReportSignal[] = []): string {
   if (!chartUsable(chart)) {
     return `<div class="chart-card"><div class="chart-empty"><div class="ce-title">图表数据暂未返回 —</div><div class="ce-note">${esc(chartReason(chart))}</div></div></div>`
   }
   const title = `${text(chart.name)} ${text(chart.period_label)} K线 + MACD`
   const note = chart.source ? `数据源：${esc(chart.source)}` : ''
-  return `<div class="chart-card"><div class="chart-title">${esc(title)}</div><div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；P1/P2 与 0.382/0.5/0.618、失效位为真实计算结果。${note}</div></div>`
+  const marked = signals.filter((s) => s.state === 'confirmed').length
+  return `<div class="chart-card"><div class="chart-title">${esc(title)}</div>
+<div class="legend"><span class="lg-up">红标=顶背离（风险）</span> · <span class="lg-dn">绿标=底背离（机会）</span> · 空心=孕育中 · 实心=已确认${marked ? ` · 本图已标 ${marked} 个确认信号` : ''}</div>
+<div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；周顶/日底等徽章来自后端背离判定，悬浮查看点位与 DIF。${note}</div></div>`
+}
+
+function signalListSection(bundle: any): string {
+  const signals: ReportSignal[] = bundleSignals(bundle)
+  if (!bundle) {
+    return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">跨周期信号暂未返回</div><div class="ce-note">多周期包接口未返回数据；本报告 K 线仍为单周期接口结果。</div></div>`
+  }
+  if (!signals.length) {
+    return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">当前无确认背离，继续观察</div><div class="ce-note">六个周期均未产出顶/底背离信号。</div></div>`
+  }
+  const rows = signals
+    .map(
+      (s) => `<tr><td>${esc(PERIOD_LABEL[s.period] || s.period)}</td><td class="c"><span class="sig-tag ${s.kind === 'top' ? 'sig-top' : 'sig-bottom'}${s.state === 'confirmed' ? '' : ' sig-brew'}">${esc(s.tag)}</span></td><td class="c">${s.state === 'confirmed' ? '已确认' : '孕育中'}</td><td>${esc(text(s.t))}</td><td>${esc(fmt(s.price))}</td></tr>`,
+    )
+    .join('')
+  return `<div class="table-scroll"><table class="summary"><thead><tr><th>周期</th><th class="c">标签</th><th class="c">状态</th><th>时间</th><th>价位</th></tr></thead><tbody>${rows}</tbody></table></div>`
 }
 
 function radarSection(ctx: FocusContext, dims: RadarDim[]): string {
@@ -789,6 +969,14 @@ th{background:var(--paper3);font-weight:600;color:var(--ink-s);white-space:nowra
 td.c,th.c{text-align:center;white-space:nowrap}
 td .sub{display:block;font-size:10px;color:var(--ink-f);font-weight:400}
 .legend{font-size:11px;color:var(--ink-f);margin-top:6px;line-height:1.7}
+.lg-up{color:var(--up);font-weight:600}
+.lg-dn{color:var(--dn);font-weight:600}
+.sig-tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;color:#fff;white-space:nowrap}
+.sig-top{background:var(--up)}
+.sig-bottom{background:var(--dn)}
+.sig-brew{background:transparent;border:1px dashed currentColor}
+.sig-top.sig-brew{color:var(--up)}
+.sig-bottom.sig-brew{color:var(--dn)}
 .focus-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .focus-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0}
 .focus-card.wide{grid-column:1 / -1}
@@ -843,13 +1031,14 @@ td .sub{display:block;font-size:10px;color:var(--ink-f);font-weight:400}
 }
 `
 
-export function buildMacdReportHtml(data: any, chart: any | null, turnText?: string): string {
+export function buildMacdReportHtml(data: any, chart: any | null, turnText?: string, bundle?: any): string {
   const ctx = buildContext(data)
   const scanTime = text(data?.scan_time)
   const generated = nowCst()
   const light = LIGHT_STYLE[ctx.hints.signal_light]
   const usable = chartUsable(chart)
-  const klineOption = usable ? buildKlineOption(chart) : null
+  const reportSignals = bundleSignals(bundle)
+  const klineOption = usable ? buildKlineOption(chart, reportSignals, ctx.focusPeriod) : null
 
   const dims = deriveRadar(ctx.focusItem)
   const radarValid = dims.filter((d) => d.score !== null).length >= 2
@@ -868,7 +1057,8 @@ export function buildMacdReportHtml(data: any, chart: any | null, turnText?: str
   parts.push(cardSection(ctx))
   parts.push(hSection('六指数 × 六周期 背离矩阵', matrixSection(ctx)))
   parts.push(hSection(`聚焦指数 · ${focusTitle(ctx)}`, focusSection(ctx)))
-  parts.push(hSection('K线 / MACD 主图', klineSection(chart)))
+  parts.push(hSection('K线 / MACD 主图', klineSection(chart, reportSignals)))
+  parts.push(hSection('跨周期信号清单', signalListSection(bundle)))
   parts.push(hSection('四维共振雷达', radarSection(ctx, dims)))
   parts.push(hSection('齿轮传导链', gearSegments(ctx)))
   parts.push(hSection('各指数摘要', summarySection(ctx)))

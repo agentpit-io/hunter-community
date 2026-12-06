@@ -6,6 +6,7 @@
 - `GET /api/market/index-macd-divergence/alerts`
 - `GET /api/v1/market/index-macd-divergence/alerts`
 - `GET /api/market/index-macd-divergence/context`（供聊天 Skill 上下文注入确定性真值表）
+- `GET /api/market/index-macd-divergence/chart-bundle`（六周期 K 线 + MACD + 跨周期大白话信号）
 - `POST /api/v1/market/expert-trading-record/generate`（生成实战专家交易观点与大盘复盘全记录 HTML & PDF）
 - `GET /api/v1/market/expert-trading-record/export-html`（预览或下载独立自包含 HTML）
 - `GET /api/v1/market/expert-trading-record/export-pdf`（下载 14 页 A4 出版级 PDF）
@@ -30,6 +31,7 @@ from app.services.expert_trading_record_exporter import (
 from app.services.index_macd_divergence import (
     build_index_macd_alerts,
     build_index_macd_chart,
+    build_index_macd_chart_bundle,
     format_truth_context_for_llm,
     scan_index_macd_divergence,
 )
@@ -105,6 +107,17 @@ async def get_index_macd_divergence_chart(
 ):
     """返回单指数单周期 K 线 + MACD 图表数据，供聊天富卡片渲染（不含模型上下文）。"""
     return await run_in_threadpool(build_index_macd_chart, code, period, limit)
+
+
+@router.get("/market/index-macd-divergence/chart-bundle")
+@router.get("/v1/market/index-macd-divergence/chart-bundle")
+async def get_index_macd_divergence_chart_bundle(
+    code: str = Query(default="000001.SH", description="指数代码，如 000001.SH / 399006.SZ"),
+    limit: int = Query(default=120, description="主图 K 线根数，服务端夹在 20..240"),
+    mini_limit: int = Query(default=60, description="多周期小图 K 线根数，服务端夹在 30..120"),
+):
+    """返回单指数六周期 K 线 + MACD 与跨周期大白话信号（周顶/日底/60分顶…），供主图徽章、信号带与多周期小图使用。"""
+    return await run_in_threadpool(build_index_macd_chart_bundle, code, limit, mini_limit)
 
 
 # ─────────────────────────────────────────────────────────────────────
