@@ -45,9 +45,29 @@ ALL_SIX_INDICES: tuple[str, ...] = (
     "000300.SH",
     "000905.SH",
 )
-SUPPORTED_PERIODS: tuple[str, ...] = ("5m", "15m", "30m", "60m", "1d", "1w")
+# ── 周期分层（2026-12-06）────────────────────────────────────────────
+# 告警 / Skill / 定时任务只扫这六个核心周期，范围一个都不扩大；
+# 图表另有一批「只看图、不参与告警」的额外周期。
+CORE_PERIODS: tuple[str, ...] = ("5m", "15m", "30m", "60m", "1d", "1w")
+EXTRA_CHART_PERIODS: tuple[str, ...] = ("1m", "10m", "1M", "45d", "1q", "1y")
+CHART_PERIODS: tuple[str, ...] = CORE_PERIODS + EXTRA_CHART_PERIODS
+# 兼容旧名：扫描接口、Skill、定时任务引用的仍是六个核心周期
+SUPPORTED_PERIODS: tuple[str, ...] = CORE_PERIODS
+
+# 各数据源单次最多返回的根数（实测值，超过会被源直接判 param error）
+PROVIDER_MAX_BARS: dict[str, int] = {
+    "1m": 640,
+    "5m": 640,
+    "15m": 640,
+    "30m": 640,
+    "60m": 640,
+    "1d": 2000,
+    "1w": 2000,
+    "1M": 500,
+}
 
 # 周期别名表（图表接口与扫描接口共用同一套归一规则）
+# 注意：大小写敏感 —— "1M"（月线）与 "1m"（1 分钟）是两个不同周期。
 PERIOD_ALIASES: dict[str, str] = {
     "5m": "5m", "m5": "5m", "5min": "5m", "5分钟": "5m",
     "15m": "15m", "m15": "15m", "15min": "15m", "15分钟": "15m",
@@ -55,6 +75,13 @@ PERIOD_ALIASES: dict[str, str] = {
     "60m": "60m", "m60": "60m", "1h": "60m", "60min": "60m", "60分钟": "60m",
     "1d": "1d", "day": "1d", "d": "1d", "daily": "1d", "日线": "1d",
     "1w": "1w", "week": "1w", "w": "1w", "weekly": "1w", "周线": "1w",
+    # 图表额外周期
+    "1m": "1m", "m1": "1m", "1min": "1m", "1分钟": "1m",
+    "10m": "10m", "m10": "10m", "10min": "10m", "10分钟": "10m",
+    "1M": "1M", "month": "1M", "monthly": "1M", "mon": "1M", "月线": "1M", "月": "1M",
+    "45d": "45d", "45day": "45d", "45日": "45d", "45日线": "45d",
+    "1q": "1q", "quarter": "1q", "quarterly": "1q", "季线": "1q", "季": "1q",
+    "1y": "1y", "year": "1y", "yearly": "1y", "年线": "1y", "年": "1y",
 }
 
 # 图表接口 limit 边界（夹在 20..240，默认 120）
@@ -71,16 +98,23 @@ BUNDLE_CACHE_TTL_SECONDS = 60
 
 # 周期 → 大白话标签前缀（1w→周 + 顶/底 = 周顶 / 周底）
 SIGNAL_PERIOD_TAG: dict[str, str] = {
+    "1y": "年",
+    "1q": "季",
+    "45d": "45日",
+    "1M": "月",
     "1w": "周",
     "1d": "日",
     "60m": "60分",
     "30m": "30分",
     "15m": "15分",
+    "10m": "10分",
     "5m": "5分",
+    "1m": "1分",
 }
 
 NEXT_GEAR_MAP: dict[str, str] = {
-    "5m": "15m", "15m": "30m", "30m": "60m", "60m": "1d", "1d": "1w", "1w": "月线大周期",
+    "1m": "5m", "5m": "15m", "10m": "15m", "15m": "30m", "30m": "60m",
+    "60m": "1d", "1d": "1w", "45d": "1M", "1w": "1M", "1M": "1q", "1q": "1y",
 }
 
 PERIOD_META: dict[str, dict[str, Any]] = {
@@ -144,6 +178,88 @@ PERIOD_META: dict[str, dict[str, Any]] = {
         "expected_duration": "约 2~4 个月",
         "gear_order": 6,
     },
+    # ── 以下为图表额外周期：只出图，不进告警 / Skill / 定时任务 ──
+    "1m": {
+        "label": "1分钟",
+        "tencent_param": "m1",
+        "tencent_type": "mkline",
+        "sina_scale": None,  # 新浪不提供 1 分钟 K 线
+        "em_klt": "1",
+        "ttl_seconds": 30,
+        "expected_duration": "约 15~30 分钟",
+        "gear_order": 0,
+        "chart_only": True,
+        "synthetic": None,
+    },
+    "10m": {
+        "label": "10分钟",
+        "tencent_param": None,  # 免费源没有原生 10 分钟，用 5 分钟合成
+        "tencent_type": None,
+        "sina_scale": None,
+        "em_klt": None,
+        "ttl_seconds": 60,
+        "expected_duration": "约 2~4 小时",
+        "gear_order": 1.5,
+        "chart_only": True,
+        "synthetic": "5m",
+        "resample": "count:2",
+    },
+    "1M": {
+        "label": "月线",
+        "tencent_param": "month",
+        "tencent_type": "fqkline",
+        "sina_scale": None,
+        "em_klt": "103",
+        "ttl_seconds": 300,
+        "expected_duration": "约 1~2 个季度",
+        "gear_order": 6.5,
+        "chart_only": True,
+        "synthetic": None,
+        "synthetic_fallback": "1d",
+    },
+    "45d": {
+        "label": "45日线",
+        "tencent_param": None,
+        "tencent_type": None,
+        "sina_scale": None,
+        "em_klt": None,
+        "ttl_seconds": 300,
+        "expected_duration": "约 6~12 个月",
+        "gear_order": 5.5,
+        "chart_only": True,
+        "synthetic": "1d",
+        "resample": "count:45",
+    },
+    "1q": {
+        "label": "季线",
+        "tencent_param": None,
+        "tencent_type": None,
+        "sina_scale": None,
+        "em_klt": None,
+        "ttl_seconds": 300,
+        "expected_duration": "约 1~2 年",
+        "gear_order": 6.6,
+        "chart_only": True,
+        # 用月线合成：OHLCV 的 max/min/sum 可结合，结果与「日线按自然季度合并」完全一致，
+        # 而腾讯日线单次最多 2000 根（约 8 年），月线能拿到 1990 年至今的完整历史。
+        "synthetic": "1M",
+        "resample": "quarter",
+        "synthetic_fallback": "1d",
+    },
+    "1y": {
+        "label": "年线",
+        "tencent_param": None,
+        "tencent_type": None,
+        "sina_scale": None,
+        "em_klt": None,
+        "ttl_seconds": 300,
+        "expected_duration": "约 2~5 年",
+        "gear_order": 6.8,
+        "chart_only": True,
+        "synthetic": "1M",
+        "resample": "year",
+        "synthetic_fallback": "1d",
+    },
 }
 
 STATUS_LABELS: dict[str, str] = {
@@ -191,9 +307,223 @@ def _format_bar_time(raw_time: str) -> str:
     return s
 
 
+# ── 自定义分钟周期（custom:<n>m，n=1~120）────────────────────────────
+_CUSTOM_PERIOD_RE = re.compile(r"^custom:(\d{1,3})m$")
+# 这些分钟数已有原生/固定周期键，自定义时直接复用，避免同一周期出现两个键
+_NATIVE_MINUTE_PERIODS: dict[int, str] = {
+    1: "1m", 5: "5m", 10: "10m", 15: "15m", 30: "30m", 60: "60m",
+}
+
+
+def _custom_expected_duration(n: int) -> str:
+    if n <= 5:
+        return "约 1~2 小时"
+    if n <= 15:
+        return "约 1~2 个交易日"
+    if n <= 60:
+        return "约 2~4 个交易日"
+    return "约 1~2 周"
+
+
+def _ensure_custom_period(minutes: int) -> str | None:
+    """登记一个自定义分钟周期并返回标准键；越界返回 None。
+
+    n 是 5 的倍数且 ≥5 时用 5 分钟合成，其余用 1 分钟合成（保留真实 OHLCV，不插值）。
+    """
+    if minutes < 1 or minutes > 120:
+        return None
+    native = _NATIVE_MINUTE_PERIODS.get(minutes)
+    if native:
+        return native
+    key = f"custom:{minutes}m"
+    if key in PERIOD_META:
+        return key
+    base = "5m" if (minutes >= 5 and minutes % 5 == 0) else "1m"
+    per_bar = minutes // 5 if base == "5m" else minutes
+    PERIOD_META[key] = {
+        "label": f"{minutes}分钟",
+        "tencent_param": None,
+        "tencent_type": None,
+        "sina_scale": None,
+        "em_klt": None,
+        "ttl_seconds": 30,
+        "expected_duration": _custom_expected_duration(minutes),
+        "gear_order": round(minutes / 15.0, 3),
+        "chart_only": True,
+        "synthetic": base,
+        "resample": f"count:{per_bar}",
+        "custom": True,
+        "custom_minutes": minutes,
+    }
+    return key
+
+
+# ── K 线合成（先合并 K 线，再在完整序列上算 MACD）────────────────────
+def _bar_day(bar: dict[str, Any]) -> str:
+    s = str(bar.get("time") or "").strip()
+    return s[:10] if len(s) >= 10 else s
+
+
+def _merge_bar_group(group: list[dict[str, Any]]) -> dict[str, Any]:
+    """把一组 K 线合并成一根：开=第一根开，收=最后一根收，高=max，低=min，量=求和。
+
+    成交量只要有一根缺失就整根返回 None —— 不做「已知部分求和」这种会缩水的假数字。
+    """
+    vols = [b.get("volume") for b in group]
+    volume = None if any(v is None for v in vols) else round(float(sum(vols)), 2)
+    return {
+        "time": group[0].get("time"),
+        "open": group[0].get("open"),
+        "close": group[-1].get("close"),
+        "high": round(max(float(b["high"]) for b in group), 2),
+        "low": round(min(float(b["low"]) for b in group), 2),
+        "volume": volume,
+    }
+
+
+def _resample_by_count(
+    bars: list[dict[str, Any]], per_bar: int, reset_daily: bool
+) -> list[dict[str, Any]]:
+    """按「每 per_bar 根合成一根」合并。
+
+    reset_daily=True 用于分钟周期：每个交易日重新计数，绝不把昨天最后一根
+    和今天第一根并成一根。日线及以上的周期跨日连续计数。
+    """
+    if per_bar <= 1:
+        return [dict(b) for b in bars]
+    out: list[dict[str, Any]] = []
+    buf: list[dict[str, Any]] = []
+    cur_day: str | None = None
+
+    def flush() -> None:
+        nonlocal buf
+        if buf:
+            out.append(_merge_bar_group(buf))
+            buf = []
+
+    for b in bars:
+        day = _bar_day(b)
+        if reset_daily and day != cur_day:
+            flush()
+            cur_day = day
+        buf.append(b)
+        if len(buf) >= per_bar:
+            flush()
+    flush()
+    return out
+
+
+def _resample_by_calendar(bars: list[dict[str, Any]], rule: str) -> list[dict[str, Any]]:
+    """按自然月 / 自然季度 / 自然年合并（季度=1-3、4-6、7-9、10-12 月）。"""
+    out: list[dict[str, Any]] = []
+    buf: list[dict[str, Any]] = []
+    cur_key: tuple[int, ...] | None = None
+
+    def key_of(t: str) -> tuple[int, ...] | None:
+        day = str(t or "")[:10]
+        parts = day.split("-")
+        if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            return None
+        year, month = int(parts[0]), int(parts[1])
+        if rule == "quarter":
+            return (year, (month - 1) // 3)
+        if rule == "month":
+            return (year, month)
+        return (year,)
+
+    def flush() -> None:
+        nonlocal buf
+        if buf:
+            out.append(_merge_bar_group(buf))
+            buf = []
+
+    for b in bars:
+        k = key_of(str(b.get("time") or ""))
+        if k is None:
+            continue
+        if k != cur_key:
+            flush()
+            cur_key = k
+        buf.append(b)
+    flush()
+    return out
+
+
+def resample_bars(bars: list[dict[str, Any]], period: str) -> list[dict[str, Any]]:
+    """按周期元数据里的 resample 规则合并 K 线；原生周期原样返回。"""
+    meta = PERIOD_META.get(period) or {}
+    rule = meta.get("resample")
+    if not rule or not bars:
+        return [dict(b) for b in bars]
+    if rule.startswith("count:"):
+        try:
+            per_bar = int(rule.split(":", 1)[1])
+        except (TypeError, ValueError):
+            return [dict(b) for b in bars]
+        base = meta.get("synthetic")
+        reset_daily = base in ("1m", "5m", "15m", "30m", "60m")
+        return _resample_by_count(bars, per_bar, reset_daily)
+    if rule in ("quarter", "year"):
+        return _resample_by_calendar(bars, rule)
+    return [dict(b) for b in bars]
+
+
+def _synthetic_base_count(period: str, out_count: int) -> int:
+    """为保证合成后有 out_count 根，需要向基周期要多少根（受数据源上限夹取）。"""
+    meta = PERIOD_META.get(period) or {}
+    base = meta.get("synthetic")
+    ratio = 1
+    rule = str(meta.get("resample") or "")
+    if rule.startswith("count:"):
+        try:
+            ratio = max(1, int(rule.split(":", 1)[1]))
+        except (TypeError, ValueError):
+            ratio = 1
+    elif rule == "quarter":
+        ratio = 3
+    elif rule == "year":
+        ratio = 12
+    want = max(35 * ratio, out_count * ratio + ratio * 2)
+    cap = PROVIDER_MAX_BARS.get(str(base) or "", 2000)
+    return max(35, min(cap, want))
+
+
+def _signal_tag(period: str, kind: str) -> str:
+    """信号带 / 报告用的带周期标签（顶 / 底 只用于主图）。"""
+    meta = PERIOD_META.get(period) or {}
+    if meta.get("custom") and meta.get("custom_minutes"):
+        prefix = f"{int(meta['custom_minutes'])}分"
+    else:
+        prefix = SIGNAL_PERIOD_TAG.get(period, str(meta.get("label") or period))
+    return prefix + ("顶" if kind == "top" else "底")
+
+
+def available_periods_payload(extra: str | None = None) -> list[dict[str, Any]]:
+    """周期栏用的清单：核心六周期 + 额外图表周期（+ 本次请求的自定义周期）。"""
+    keys = list(CHART_PERIODS)
+    if extra and extra not in keys:
+        keys.append(extra)
+    out: list[dict[str, Any]] = []
+    for p in keys:
+        meta = PERIOD_META.get(p) or {}
+        out.append({
+            "period": p,
+            "label": meta.get("label") or p,
+            "chart_only": bool(meta.get("chart_only")),
+            "synthetic": meta.get("synthetic"),
+            "gear_order": meta.get("gear_order"),
+            "custom": bool(meta.get("custom")),
+        })
+    out.sort(key=lambda x: float(x.get("gear_order") or 0))
+    return out
+
+
 def _fetch_tencent_kline(index_meta: dict[str, str], period: str, count: int = 250) -> dict[str, Any] | None:
     """从腾讯财经 ifzq.gtimg.cn 获取真实指数分时/日周 K 线及实时点位快照。"""
     pmeta = PERIOD_META[period]
+    if not pmeta.get("tencent_param") or not pmeta.get("tencent_type"):
+        return None  # 合成周期没有腾讯原生参数
+    count = max(35, min(int(count), PROVIDER_MAX_BARS.get(period, int(count))))
     vendor_sym = index_meta["vendor_symbol"]
     t_param = pmeta["tencent_param"]
     if pmeta["tencent_type"] == "mkline":
@@ -261,6 +591,9 @@ def _fetch_tencent_kline(index_meta: dict[str, str], period: str, count: int = 2
 def _fetch_eastmoney_kline(index_meta: dict[str, str], period: str, count: int = 250) -> dict[str, Any] | None:
     """备用源 1：东方财富 push2his.eastmoney.com 真实 K 线接口。"""
     pmeta = PERIOD_META[period]
+    if not pmeta.get("em_klt"):
+        return None  # 合成周期没有东财原生参数
+    count = max(35, min(int(count), PROVIDER_MAX_BARS.get(period, int(count))))
     secid = index_meta["secid"]
     klt = pmeta["em_klt"]
     url = (
@@ -309,8 +642,11 @@ def _fetch_eastmoney_kline(index_meta: dict[str, str], period: str, count: int =
 def _fetch_sina_kline(index_meta: dict[str, str], period: str, count: int = 250) -> dict[str, Any] | None:
     """备用源 2：新浪财经 CN_MarketDataService.getKLineData 接口。"""
     pmeta = PERIOD_META[period]
+    scale = pmeta.get("sina_scale")
+    if not scale:
+        return None  # 新浪没有 1 分钟 / 月线
+    count = max(35, min(int(count), PROVIDER_MAX_BARS.get(period, int(count))))
     vendor_sym = index_meta["vendor_symbol"]
-    scale = pmeta["sina_scale"]
     url = (
         "https://quotes.sina.cn/cn/api/jsonp_v2.php/var/CN_MarketDataService.getKLineData"
         f"?symbol={vendor_sym}&scale={scale}&ma=no&datalen={count}"
@@ -356,11 +692,100 @@ def _fetch_sina_kline(index_meta: dict[str, str], period: str, count: int = 250)
     }
 
 
-def fetch_index_period_klines(code: str, period: str, count: int = 250) -> dict[str, Any] | None:
-    """带内存 TTL 缓存与三源主备自动切换的真实指数 K 线获取器。"""
-    idx_meta = resolve_core_index(code)
-    if not idx_meta or period not in PERIOD_META:
+def _native_fetchers(period: str) -> tuple[Any, ...]:
+    """原生周期的主备源顺序；1 分钟与月线新浪没有，只用腾讯 + 东财。"""
+    if period in ("1m", "1M"):
+        return (_fetch_tencent_kline, _fetch_eastmoney_kline)
+    return (_fetch_tencent_kline, _fetch_eastmoney_kline, _fetch_sina_kline)
+
+
+def _fetch_native_period(
+    idx_meta: dict[str, str], period: str, count: int
+) -> dict[str, Any] | None:
+    """原生周期：按主备顺序拉取，单源失败自动换下一个。"""
+    std_code = idx_meta["code"]
+    result: dict[str, Any] | None = None
+    for fn in _native_fetchers(period):
+        try:
+            res = fn(idx_meta, period, count=count)
+            if res and res.get("bars") and len(res["bars"]) >= 35:
+                result = res
+                break
+        except Exception as exc:
+            logger.debug("[index_macd] {} fetch {} {} failed: {}", fn.__name__, std_code, period, exc)
+    return result
+
+
+def _fetch_synthetic_period(
+    idx_meta: dict[str, str], period: str, count: int
+) -> dict[str, Any] | None:
+    """合成周期：先取基周期，再在**完整序列**上合并（MACD 由调用方在合并后计算）。"""
+    meta = PERIOD_META.get(period) or {}
+    base_period = meta.get("synthetic")
+    if not base_period or base_period not in PERIOD_META:
         return None
+    base_count = _synthetic_base_count(period, count)
+    base = _fetch_native_period(idx_meta, str(base_period), base_count)
+    source_label = str(meta.get("label") or period)
+    base_label = str((PERIOD_META.get(str(base_period)) or {}).get("label") or base_period)
+
+    if base and base.get("bars"):
+        bars = resample_bars(base["bars"], period)
+        if bars:
+            return {
+                "source": f"{base.get('source') or '—'} · {source_label}由{base_label}合成",
+                "bars": bars,
+                "quote": base.get("quote") or {},
+                "synthetic_from": str(base_period),
+            }
+
+    # 月线原生失败时，用日线合成月线（只有约 8 年，但都是真实数据）；
+    # 季线 / 年线再从这个日线合成的月线继续合并。
+    fallback = meta.get("synthetic_fallback")
+    if fallback and fallback != base_period and fallback in PERIOD_META:
+        fb_meta = PERIOD_META[str(fallback)] or {}
+        fb_fetchers = _native_fetchers(str(fallback))
+        # 日线最多能拿到 2000 根（约 8 年），全要，能合成多少算多少
+        fb_count = PROVIDER_MAX_BARS.get(str(fallback), 2000)
+        fb: dict[str, Any] | None = None
+        for fn in fb_fetchers:
+            try:
+                res = fn(idx_meta, str(fallback), count=fb_count)
+                if res and res.get("bars") and len(res["bars"]) >= 35:
+                    fb = res
+                    break
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[index_macd] fallback {} {} failed: {}", fn.__name__, period, exc)
+        if fb and fb.get("bars"):
+            fb_label = str(fb_meta.get("label") or fallback)
+            month_bars = _resample_by_calendar(fb["bars"], "month")
+            bars = resample_bars(month_bars, period) if month_bars else []
+            if bars:
+                return {
+                    "source": f"{fb.get('source') or '—'} · {source_label}由{fb_label}合成",
+                    "bars": bars,
+                    "quote": fb.get("quote") or {},
+                    "synthetic_from": str(fallback),
+                }
+    return None
+
+
+def fetch_index_period_klines(code: str, period: str, count: int = 250) -> dict[str, Any] | None:
+    """带内存 TTL 缓存与多源主备自动切换的真实指数 K 线获取器。
+
+    - 原生周期：腾讯 → 东财 → 新浪；
+    - 合成周期：先取基周期完整序列，再合并 K 线（绝不先算 MACD 再合并）；
+    - 1 分钟与自定义分钟周期只缓存 30 秒，避免把盘中数据冻住。
+    """
+    idx_meta = resolve_core_index(code)
+    if not idx_meta:
+        return None
+    if period not in PERIOD_META:
+        # 允许直接传 "custom:25m" 这类原始键：先归一（顺带登记元数据）
+        normalized = normalize_single_period(period)
+        if not normalized:
+            return None
+        period = normalized
 
     std_code = idx_meta["code"]
     cache_key = (std_code, period)
@@ -371,19 +796,20 @@ def fetch_index_period_klines(code: str, period: str, count: int = 250) -> dict[
         if cached and now_mono < cached[0]:
             return cached[1]
 
-    fetchers = (_fetch_tencent_kline, _fetch_eastmoney_kline, _fetch_sina_kline)
-    result: dict[str, Any] | None = None
-    for fn in fetchers:
-        try:
-            res = fn(idx_meta, period, count=count)
-            if res and res.get("bars") and len(res["bars"]) >= 35:
-                result = res
-                break
-        except Exception as exc:
-            logger.debug("[index_macd] {} fetch {} {} failed: {}", fn.__name__, std_code, period, exc)
+    meta = PERIOD_META[period]
+    try:
+        if meta.get("synthetic"):
+            result = _fetch_synthetic_period(idx_meta, period, count)
+        else:
+            result = _fetch_native_period(idx_meta, period, count)
+    except Exception as exc:  # noqa: BLE001 - 单源异常按「没拿到」处理，不编数据
+        logger.warning("[index_macd] fetch {} {} failed: {}", std_code, period, exc)
+        result = None
 
-    if result:
-        ttl = float(PERIOD_META[period]["ttl_seconds"])
+    if result and result.get("bars"):
+        ttl = float(meta.get("ttl_seconds") or 60)
+        if period == "1m" or meta.get("custom"):
+            ttl = min(ttl, 30.0)
         with _CACHE_LOCK:
             _KLINE_CACHE[cache_key] = (now_mono + ttl, result)
     return result
@@ -563,6 +989,7 @@ def analyze_period_macd_divergence(bars: list[dict[str, Any]], period: str = "60
     expected_duration = pmeta["expected_duration"]
 
     if not bars or len(bars) < 35:
+        insufficient = bool(bars)
         return {
             "period": period,
             "period_label": pmeta["label"],
@@ -571,7 +998,13 @@ def analyze_period_macd_divergence(bars: list[dict[str, Any]], period: str = "60
             "dea": None,
             "macd_hist": None,
             "status": "UNAVAILABLE",
-            "status_label": STATUS_LABELS["UNAVAILABLE"],
+            "status_label": (
+                "—（样本不足 35 根，暂不判定，不猜方向）"
+                if insufficient
+                else STATUS_LABELS["UNAVAILABLE"]
+            ),
+            "reason": "insufficient_samples" if insufficient else "no_data",
+            "bar_count": len(bars) if bars else 0,
             "p1_price": None,
             "p1_time": "—",
             "p1_dif": None,
@@ -1141,32 +1574,48 @@ def parse_indices_param(indices_param: str | list[str] | None) -> list[str]:
 
 
 def normalize_single_period(period: str | None) -> str | None:
-    """把单个周期参数归一为标准周期键；未知周期返回 None。"""
+    """把单个周期参数归一为标准周期键；未知周期返回 None。
+
+    - 大小写敏感：``1M`` = 月线，``1m`` = 1 分钟，二者不能混；
+    - 支持 ``custom:<n>m``（n=1~120），撞上已有分钟周期时直接复用（如 custom:15m → 15m）；
+    - 5 秒 / 15 秒等免费源没有的周期一律返回 None。
+    """
     if period is None:
         return None
-    return PERIOD_ALIASES.get(str(period).strip().lower())
+    raw = str(period).strip()
+    if not raw:
+        return None
+    m = _CUSTOM_PERIOD_RE.match(raw.lower())
+    if m:
+        return _ensure_custom_period(int(m.group(1)))
+    if raw in PERIOD_ALIASES:  # 先按原样查，保住 1M / 1m 的大小写差异
+        return PERIOD_ALIASES[raw]
+    return PERIOD_ALIASES.get(raw.lower())
 
 
 def parse_periods_param(periods_param: str | list[str] | None) -> list[str]:
-    """解析 periods 参数：默认返回 5m,15m,30m,60m,1d,1w。"""
+    """解析扫描用 periods 参数：只接受六个核心周期，默认返回核心六周期。
+
+    图表额外周期（1m/10m/1M/45d/1q/1y）不进告警扫描，传进来也会被忽略，
+    避免定时任务与 Skill 的扫描量翻倍。
+    """
     if not periods_param:
-        return list(SUPPORTED_PERIODS)
+        return list(CORE_PERIODS)
     if isinstance(periods_param, list):
-        tokens = [str(x).strip().lower() for x in periods_param if str(x).strip()]
+        tokens = [str(x).strip() for x in periods_param if str(x).strip()]
     else:
         raw = str(periods_param).strip().lower()
         if not raw or raw in ("all", "*"):
-            return list(SUPPORTED_PERIODS)
+            return list(CORE_PERIODS)
         tokens = [t.strip() for t in re.split(r"[,，;；\s]+", raw) if t.strip()]
 
-    alias_map = PERIOD_ALIASES
     resolved: list[str] = []
     for t in tokens:
-        std_p = alias_map.get(t)
-        if std_p and std_p not in resolved:
+        std_p = normalize_single_period(t)
+        if std_p in CORE_PERIODS and std_p not in resolved:
             resolved.append(std_p)
     resolved.sort(key=lambda p: PERIOD_META[p]["gear_order"])
-    return resolved or list(SUPPORTED_PERIODS)
+    return resolved or list(CORE_PERIODS)
 
 
 def _fmt_num(v: Any, digits: int = 2) -> str:
@@ -1223,13 +1672,19 @@ def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: 
 
     std_period = normalize_single_period(period)
     if not std_period:
+        seconds = str(period).strip().lower()
+        message = (
+            "免费数据源不提供秒级 K 线（5 秒 / 15 秒都没有），请选 1 分钟及以上周期"
+            if seconds in ("1s", "5s", "15s", "30s", "秒", "5秒", "15秒")
+            else f"不支持的周期：{period}"
+        )
         return {
             "ok": False,
             "error": "unknown_period",
             "code": std_code,
             "name": name,
             "period": period,
-            "message": f"不支持的周期：{period}",
+            "message": message,
         }
 
     pmeta = PERIOD_META[std_period]
@@ -1288,6 +1743,8 @@ def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: 
         "name": name,
         "period": std_period,
         "period_label": pmeta["label"],
+        "synthetic": pmeta.get("synthetic"),
+        "bar_count": len(full_bars),
         "source": fetched.get("source") or "—",
         "bars": bars_out,
         "macd": macd_out,
@@ -1350,10 +1807,13 @@ def _build_period_signal(period: str, result: dict[str, Any]) -> dict[str, Any] 
     if not t or t == "—" or price is None:
         return None  # 不补 0、不猜位置
 
-    tag = SIGNAL_PERIOD_TAG.get(period, period) + ("顶" if kind == "top" else "底")
+    tag = _signal_tag(period, kind)
+    pmeta = PERIOD_META.get(period) or {}
     return {
         "period": period,
-        "period_label": (PERIOD_META.get(period) or {}).get("label", period),
+        "period_label": pmeta.get("label", period),
+        # 主图只画这一个字；信号带 / 报告继续用带周期的 tag
+        "label_short": "顶" if kind == "top" else "底",
         "tag": tag,
         "kind": kind,  # top | bottom
         "state": state,  # confirmed | brewing
@@ -1362,6 +1822,7 @@ def _build_period_signal(period: str, result: dict[str, Any]) -> dict[str, Any] 
         "p1_t": p1_t,
         "p1_price": float(p1_price) if p1_price is not None else None,
         "dif": float(dif) if dif is not None else None,
+        "synthetic": pmeta.get("synthetic"),
     }
 
 
@@ -1396,14 +1857,17 @@ def build_index_macd_chart_bundle(
     code: str = "000001.SH",
     limit: int = 120,
     mini_limit: int = 60,
+    period: str | None = None,
 ) -> dict[str, Any]:
-    """构建单指数六周期 K 线 + MACD + 大白话信号包（供主图徽章 / 信号带 / 多周期小图）。
+    """构建单指数 K 线 + MACD + 大白话信号包（供主图徽章 / 信号带 / 多周期小图）。
 
-    - 对 ``SUPPORTED_PERIODS`` 六周期逐个取数并复用 ``analyze_period_macd_divergence``；
+    - 六个核心周期始终返回（小图与信号带要用）；
+    - 可选 ``period``：只额外多算当前主图选中的那一个图表周期（1m/10m/1M/45d/1q/1y
+      或 custom:<n>m），不一次返回全部，控制包体积；
     - MACD 在完整序列上算完，再分别切最后 ``limit`` 根（主图）与 ``mini_limit`` 根（小图）；
-    - 黄金分割位六周期共用（来自日线），``invalidation`` 用各周期自己的失效位；
+    - 黄金分割位各周期共用（来自日线），``invalidation`` 用各周期自己的失效位；
     - 单周期失败只标记该周期 ``ok:false``，不影响其他周期；顶层 ``ok`` 仅当至少一个周期成功；
-    - 全部内存处理，零落盘；整包 60 秒内存缓存。
+    - 全部内存处理，零落盘；整包默认 60 秒内存缓存，1 分钟 / 自定义周期 30 秒。
     """
     meta = resolve_core_index(code)
     if not meta:
@@ -1427,14 +1891,21 @@ def build_index_macd_chart_bundle(
         mini_i = BUNDLE_MINI_DEFAULT_LIMIT
     mini_i = max(BUNDLE_MINI_MIN_LIMIT, min(BUNDLE_MINI_MAX_LIMIT, mini_i))
 
-    cache_key = (std_code, limit_i, mini_i)
+    # 主图额外周期：核心六周期本来就在包里，不用重复取
+    extra: str | None = None
+    if period:
+        resolved = normalize_single_period(period)
+        if resolved and resolved not in CORE_PERIODS:
+            extra = resolved
+
+    cache_key = (std_code, limit_i, mini_i, extra or "")
     now_mono = time.monotonic()
     with _CACHE_LOCK:
         cached = _BUNDLE_CACHE.get(cache_key)
         if cached and now_mono < cached[0]:
             return cached[1]
 
-    # 日线只拉一次：既作为 1d 周期，也供 compute_daily_confluence 计算六周期共用的黄金分割位
+    # 日线只拉一次：既作为 1d 周期，也供 compute_daily_confluence 计算各周期共用的黄金分割位
     daily_fetched: dict[str, Any] | None = None
     try:
         daily_fetched = fetch_index_period_klines(std_code, "1d", count=250)
@@ -1448,7 +1919,11 @@ def build_index_macd_chart_bundle(
     period_results: dict[str, dict[str, Any]] = {}
     all_signals: list[dict[str, Any]] = []
 
-    for p in SUPPORTED_PERIODS:
+    target_periods: list[str] = list(CORE_PERIODS)
+    if extra:
+        target_periods.append(extra)
+
+    for p in target_periods:
         label = (PERIOD_META.get(p) or {}).get("label", p)
         try:
             # 日线只拉一次：1d 周期直接复用上面的 daily_fetched
@@ -1483,11 +1958,19 @@ def build_index_macd_chart_bundle(
                 "ok": True,
                 "period": p,
                 "period_label": label,
+                "synthetic": (PERIOD_META.get(p) or {}).get("synthetic"),
+                "bar_count": len(full_bars),
                 "source": fetched.get("source") or "—",
                 "bars": bars_out,
                 "macd": macd_out,
                 "mini_bars": mini_bars_out,
                 "mini_macd": mini_macd_out,
+                "signal_status": period_result.get("status"),
+                "signal_note": (
+                    period_result.get("status_label")
+                    if period_result.get("status") == "UNAVAILABLE"
+                    else None
+                ),
                 "markers": {
                     "p1": {
                         "t": period_result.get("p1_time") or "—",
@@ -1551,14 +2034,20 @@ def build_index_macd_chart_bundle(
         "name": name,
         "signals": signals,
         "periods": periods_out,
+        "extra_period": extra,
+        # 周期栏用：核心六周期 + 额外图表周期（+ 本次请求的自定义周期）
+        "available_periods": available_periods_payload(extra),
     }
     if not ok:
         bundle["error"] = "no_data"
-        bundle["message"] = "六周期数据源均未返回"
+        bundle["message"] = "所选周期数据源均未返回"
 
     if ok:
+        ttl = BUNDLE_CACHE_TTL_SECONDS
+        if extra and (extra == "1m" or (PERIOD_META.get(extra) or {}).get("custom")):
+            ttl = 30
         with _CACHE_LOCK:
-            _BUNDLE_CACHE[cache_key] = (now_mono + BUNDLE_CACHE_TTL_SECONDS, bundle)
+            _BUNDLE_CACHE[cache_key] = (now_mono + ttl, bundle)
     return bundle
 
 

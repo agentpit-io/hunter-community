@@ -24,16 +24,77 @@ const ReactECharts = dynamic(() => import('echarts-for-react'), {
   loading: () => <div style={{ height: 220, background: '#F2F1EE', borderRadius: 10 }} />,
 })
 
+// 核心六周期：矩阵、小图、告警扫描仍只用这六个（与后端 CORE_PERIODS 一致）
 const PERIOD_ORDER = ['5m', '15m', '30m', '60m', '1d', '1w'] as const
 const PERIOD_LABEL: Record<string, string> = {
+  '1m': '1分钟',
   '5m': '5分钟',
+  '10m': '10分钟',
   '15m': '15分钟',
   '30m': '30分钟',
   '60m': '60分钟',
   '1d': '日线',
+  '45d': '45日线',
   '1w': '周线',
+  '1M': '月线',
+  '1q': '季线',
+  '1y': '年线',
 }
 const PERIOD_SHORT: Record<string, string> = { '5m': '5m', '15m': '15m', '30m': '30m', '60m': '60m', '1d': '日', '1w': '周' }
+
+// 周期栏：默认七项 + 「更多」；用户可自定义显示哪些、顺序、加 1~120 分钟
+const DEFAULT_PERIOD_BAR = ['5m', '15m', '30m', '60m', '1d', '1w', '1M']
+const MORE_PERIODS = ['1m', '10m', '45d', '1q', '1y']
+const PERIOD_CATALOG = ['1m', '5m', '10m', '15m', '30m', '60m', '1d', '45d', '1w', '1M', '1q', '1y']
+const PERIOD_BAR_KEY = 'hunter.macd.periods.v1'
+const CUSTOM_PERIOD_RE = /^custom:(\d{1,3})m$/
+const CORE_PERIOD_SET = new Set<string>(PERIOD_ORDER)
+
+/** 周期的中文名；自定义周期（custom:25m）显示「25分钟」。 */
+function periodLabel(p: string): string {
+  if (PERIOD_LABEL[p]) return PERIOD_LABEL[p]
+  const m = CUSTOM_PERIOD_RE.exec(p)
+  return m ? `${Number(m[1])}分钟` : p
+}
+
+function isCustomPeriod(p: string): boolean {
+  return CUSTOM_PERIOD_RE.test(p)
+}
+
+/** 不在核心六周期里的（1m/10m/45d/1q/1y/custom）需要请求 chart-bundle 时带上 period。 */
+function isExtraPeriod(p: string): boolean {
+  return !CORE_PERIOD_SET.has(p)
+}
+
+/** 1/5/10/15/30/60 分钟已有固定周期键，自定义时直接复用，避免同一周期两个键。 */
+function periodKeyForMinutes(n: number): string {
+  const known: Record<number, string> = { 1: '1m', 5: '5m', 10: '10m', 15: '15m', 30: '30m', 60: '60m' }
+  return known[n] || `custom:${n}m`
+}
+
+/** 读浏览器本机保存的周期栏；坏数据 / 少于 2 项一律回到默认，不半信半疑。 */
+function loadPeriodBar(): string[] {
+  if (typeof window === 'undefined') return [...DEFAULT_PERIOD_BAR]
+  try {
+    const raw = window.localStorage.getItem(PERIOD_BAR_KEY)
+    if (!raw) return [...DEFAULT_PERIOD_BAR]
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr)) return [...DEFAULT_PERIOD_BAR]
+    const clean = arr.filter((x): x is string => typeof x === 'string' && !!x.trim())
+    return clean.length >= 2 ? clean : [...DEFAULT_PERIOD_BAR]
+  } catch {
+    return [...DEFAULT_PERIOD_BAR]
+  }
+}
+
+function savePeriodBar(list: string[]): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(PERIOD_BAR_KEY, JSON.stringify(list))
+  } catch {
+    // 隐私模式 / 存储写满：静默降级为「本次有效」，不弹错误打断看图
+  }
+}
 
 const LIGHT_STYLE: Record<string, { label: string; color: string; bg: string; border: string }> = {
   GREEN: { label: '机会观察区', color: '#2F725B', bg: '#EEF5F1', border: '#BFD8C8' },
@@ -151,6 +212,8 @@ interface ChartResponse {
   name?: string
   period?: string
   period_label?: string
+  synthetic?: string | null
+  bar_count?: number
   source?: string
   bars?: ChartBar[]
   macd?: { dif: number[]; dea: number[]; hist: number[] }
@@ -170,10 +233,12 @@ interface ChartResponse {
   meta?: { alert_level?: string; direction?: string; expected_duration?: string }
 }
 
-/** 后端 `/chart-bundle` 派生的大白话信号（周顶 / 日底 / 60分顶…） */
+/** 后端 `/chart-bundle` 派生的大白话信号（tag=周顶/日底/60分顶，label_short=顶/底） */
 export interface MacdSignal {
   period: string
   period_label?: string
+  /** 主图只画这一个字：顶 / 底 */
+  label_short?: string
   tag: string
   kind: 'top' | 'bottom' | string
   state: 'confirmed' | 'brewing' | string
@@ -182,12 +247,27 @@ export interface MacdSignal {
   p1_t?: string | null
   p1_price?: number | null
   dif?: number | null
+  synthetic?: string | null
+}
+
+/** 后端 available_periods：周期栏清单（含是否只用于图表、由哪个基周期合成） */
+export interface AvailablePeriod {
+  period: string
+  label: string
+  chart_only?: boolean
+  synthetic?: string | null
+  gear_order?: number
+  custom?: boolean
 }
 
 export interface BundlePeriod {
   ok: boolean
   period: string
   period_label?: string
+  synthetic?: string | null
+  bar_count?: number
+  signal_status?: string
+  signal_note?: string | null
   source?: string
   bars?: ChartBar[]
   macd?: { dif: number[]; dea: number[]; hist: number[] }
@@ -208,6 +288,8 @@ export interface ChartBundle {
   name?: string
   signals?: MacdSignal[]
   periods?: Record<string, BundlePeriod>
+  extra_period?: string | null
+  available_periods?: AvailablePeriod[]
 }
 
 // ── 工具函数 ────────────────────────────────────────────────────────
@@ -261,15 +343,17 @@ async function loadBundle(
   code: string,
   limit = 120,
   miniLimit = 60,
+  extraPeriod = '',
   signal?: AbortSignal,
 ): Promise<ChartBundle> {
-  const key = `${code}|${limit}|${miniLimit}`
+  const key = `${code}|${limit}|${miniLimit}|${extraPeriod}`
   const hit = bundleCache.get(key)
   if (hit && Date.now() - hit.at < CHART_CACHE_MS) return hit.data
 
   const token = typeof window !== 'undefined' ? localStorage.getItem('hunter_token') || '' : ''
+  const periodQuery = extraPeriod ? `&period=${encodeURIComponent(extraPeriod)}` : ''
   const res = await fetch(
-    `/api/market/index-macd-divergence/chart-bundle?code=${encodeURIComponent(code)}&limit=${limit}&mini_limit=${miniLimit}`,
+    `/api/market/index-macd-divergence/chart-bundle?code=${encodeURIComponent(code)}&limit=${limit}&mini_limit=${miniLimit}${periodQuery}`,
     { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} },
   )
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -279,7 +363,10 @@ async function loadBundle(
 }
 
 // ── 信号落图工具（纯函数） ─────────────────────────────────────────
-const PERIOD_RANK: Record<string, number> = { '1w': 6, '1d': 5, '60m': 4, '30m': 3, '15m': 2, '5m': 1 }
+const PERIOD_RANK: Record<string, number> = {
+  '1y': 12, '1q': 11, '1M': 10, '45d': 9, '1w': 6, '1d': 5,
+  '60m': 4, '30m': 3, '15m': 2, '10m': 1.6, '5m': 1, '1m': 0.5,
+}
 const MINI_ORDER = ['1w', '1d', '60m', '30m', '15m', '5m']
 
 function dayOf(t: unknown): string {
@@ -352,8 +439,17 @@ function selectMarkerSignals(aligned: AlignedSignal[]): AlignedSignal[] {
     .slice(0, 8)
 }
 
+/** 悬浮详情：周期 + 顶/底 + 状态 + 时间/价格/DIF。图面上只留一个字，技术细节全放这里。 */
+function signalTooltip(sig: MacdSignal): string {
+  const period = periodLabel(sig.period)
+  const kind = sig.kind === 'top' ? '顶背离' : '底背离'
+  const state = sig.state === 'confirmed' ? '已确认' : '孕育中'
+  const synth = sig.synthetic ? `<br/>由${escHtml(periodLabel(sig.synthetic))}合成` : ''
+  return `${escHtml(period)} · ${kind} · ${state}<br/>${escHtml(sig.t)} · 价格 ${fmt(sig.price)} · DIF ${fmt(sig.dif, 3)}${synth}`
+}
+
 function signalMarkPointData(aligned: AlignedSignal[], maxCount: number): any[] {
-  // 全图最多 maxCount 个；同一根 K 线最多 3 个（大周期优先），其余留在信号带/小图，避免手机端裁切
+  // 全图最多 maxCount 个；同一根 K 线最多 3 个，其余留在信号带/小图，避免手机端裁切
   const perBar = new Map<number, number>()
   const chosen = aligned
     .filter((a) => {
@@ -363,7 +459,7 @@ function signalMarkPointData(aligned: AlignedSignal[], maxCount: number): any[] 
       return true
     })
     .slice(0, maxCount)
-  // 同一根 K 线上可能同时出现多个周期的信号：按「同 bar + 同方向」横向错开，避免叠在一起
+  // 同一根 K 线若真有多个信号：按「同 bar + 同方向」横向错开（一个字宽约 20，间距 22）
   const totals = new Map<string, number>()
   for (const a of chosen) {
     const k = `${a.barIndex}|${a.sig.kind}`
@@ -373,24 +469,25 @@ function signalMarkPointData(aligned: AlignedSignal[], maxCount: number): any[] 
   return chosen.map(({ sig, bar, barIndex }) => {
     const top = sig.kind === 'top'
     const color = top ? HUNTER.UP : HUNTER.DN
-    const label = `${sig.tag}${sig.state === 'confirmed' ? '' : '·孕育'}`
+    // 主图只写一个字：顶 / 底；已确认=实心，孕育中=空心
+    const label = sig.label_short === '顶' || sig.label_short === '底' ? sig.label_short : top ? '顶' : '底'
     const key = `${barIndex}|${sig.kind}`
     const i = seen.get(key) || 0
     seen.set(key, i + 1)
     const n = totals.get(key) || 1
-    const dx = n > 1 ? Math.round((i - (n - 1) / 2) * 48) : 0
+    const dx = n > 1 ? Math.round((i - (n - 1) / 2) * 22) : 0
     const confirmed = sig.state === 'confirmed'
     return {
       name: label,
       coord: [bar.t, top ? bar.h : bar.l],
       symbol: 'roundRect',
-      symbolSize: [label.length >= 4 ? 46 : 38, 18],
-      symbolOffset: [dx, top ? -18 : 18],
+      symbolSize: [20, 18],
+      symbolOffset: [dx, top ? -14 : 14],
       itemStyle: confirmed
         ? { color, borderColor: color, borderWidth: 1 }
         : { color: '#fff', borderColor: color, borderWidth: 1.5 },
-      label: { formatter: label, color: confirmed ? '#fff' : color, fontSize: 9, fontWeight: 600 },
-      sigDetail: `${escHtml(sig.tag)} · ${confirmed ? '已确认' : '孕育中'}<br/>${escHtml(sig.t)} · ${fmt(sig.price)} · DIF ${fmt(sig.dif, 3)}`,
+      label: { formatter: label, color: confirmed ? '#fff' : color, fontSize: 10, fontWeight: 700 },
+      sigDetail: signalTooltip(sig),
     }
   })
 }
@@ -538,26 +635,23 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
     itemStyle: { color: v >= 0 ? HUNTER.UP : HUNTER.DN },
   }))
 
-  // 当前周期自己的信号：markLine 只写「周顶确认 / 周底孕育」，P1/P2 点位与 DIF 只进 tooltip
-  const selfSignal = selectedPeriod ? signals.find((s) => s.period === selectedPeriod) : undefined
-  const p1Label = selfSignal && selfSignal.state === 'brewing' ? `${selfSignal.tag}孕育` : ''
-  const p2Label = selfSignal && selfSignal.state === 'confirmed' ? `${selfSignal.tag}确认` : ''
-
+  // P1/P2 只留淡淡的虚线，不再写「周顶确认 / 周底孕育」这类文字；
+  // 技术细节（周期、状态、点位、DIF）全部放进悬浮提示。
   const markLines: any[] = []
   const p1 = data.markers?.p1
   const p2 = data.markers?.p2
   if (p1 && timeSet.has(p1.t)) {
     markLines.push({
       xAxis: p1.t,
-      lineStyle: { type: 'dashed', color: HUNTER.INK_F, width: 1 },
-      label: { show: !!p1Label, formatter: p1Label, position: 'insideEndTop', fontSize: 9.5, color: HUNTER.INK_S },
+      lineStyle: { type: 'dashed', color: HUNTER.INK_F, width: 1, opacity: 0.55 },
+      label: { show: false },
     })
   }
   if (p2 && timeSet.has(p2.t)) {
     markLines.push({
       xAxis: p2.t,
-      lineStyle: { type: 'dashed', color: HUNTER.THEME, width: 1 },
-      label: { show: !!p2Label, formatter: p2Label, position: 'insideEndBottom', fontSize: 9.5, color: HUNTER.THEME },
+      lineStyle: { type: 'dashed', color: HUNTER.THEME, width: 1, opacity: 0.55 },
+      label: { show: false },
     })
   }
   const levels = data.levels || {}
@@ -582,12 +676,14 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
     })
   }
 
-  // 跨周期信号：主图只标已确认（孕育只在信号带里显示），最多 8 个
-  const aligned = alignSignalsToBars(bars, signals)
-  const confirmedAligned = selectMarkerSignals(aligned.filter((a) => a.sig.state === 'confirmed'))
-  const markPointData = signalMarkPointData(confirmedAligned, 8)
+  // 主图只画「当前选中周期」自己的信号：选日线就是日线顶底，绝不把周线/30 分钟混进来。
+  // 已确认与孕育中都画（实心 / 空心），一个周期最多一个信号。
+  const ownSignals = selectedPeriod ? signals.filter((s) => s.period === selectedPeriod) : signals
+  const aligned = alignSignalsToBars(bars, ownSignals)
+  const chosenAligned = selectMarkerSignals(aligned)
+  const markPointData = signalMarkPointData(chosenAligned, 8)
 
-  // 悬浮详情：P1/P2 点位与 DIF 只在这里出现
+  // 悬浮详情：P1/P2 点位、周期、状态与 DIF 只在这里出现
   const signalsByIndex = new Map<number, MacdSignal[]>()
   for (const a of aligned) {
     const arr = signalsByIndex.get(a.barIndex) || []
@@ -603,7 +699,7 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
     if (p1 && p1.t === bar.t) rows.push(`前次钝化点 ${fmt(p1.price)} · DIF ${fmt(p1.dif, 3)}`)
     if (p2 && p2.t === bar.t) rows.push(`后次极值点 ${fmt(p2.price)} · DIF ${fmt(p2.dif, 3)}`)
     for (const s of signalsByIndex.get(idx) || []) {
-      rows.push(`${escHtml(s.tag)}${s.state === 'confirmed' ? '确认' : '孕育'} · ${fmt(s.price)} · DIF ${fmt(s.dif, 3)}`)
+      rows.push(signalTooltip(s))
     }
     return rows.join('<br/>')
   }
@@ -843,13 +939,22 @@ function MiniChartCard({ period, entry }: { period: string; entry?: BundlePeriod
   )
 }
 
-function MiniPeriodCharts({ bundle, loading }: { bundle: ChartBundle | null; loading: boolean }) {
-  const [open, setOpen] = useState(false)
+function MiniPeriodCharts({
+  bundle,
+  loading,
+  open,
+  onToggle,
+}: {
+  bundle: ChartBundle | null
+  loading: boolean
+  open: boolean
+  onToggle: () => void
+}) {
   return (
     <div>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={onToggle}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -892,20 +997,331 @@ function MiniPeriodCharts({ bundle, loading }: { bundle: ChartBundle | null; loa
   )
 }
 
-// ── 4d. K 线 + MACD 主图（优先用多周期包，失败回退单周期接口） ─────
+// ── 4d. 周期栏（按股票软件手感：默认七项 + 更多 + 自定义） ──────────
+function PeriodBar({
+  visible,
+  selected,
+  onSelect,
+  onOpenCustom,
+  onToggleMini,
+}: {
+  visible: string[]
+  selected: string
+  onSelect: (p: string) => void
+  onOpenCustom: () => void
+  onToggleMini: () => void
+}) {
+  const [moreOpen, setMoreOpen] = useState(false)
+  // 当前周期如果被用户隐藏了，也临时显示在最后，避免「图上是哪个周期」看不出来
+  const shown = visible.includes(selected) ? visible : [...visible, selected]
+  const moreList = useMemo(() => {
+    const all = [...MORE_PERIODS, ...PERIOD_CATALOG]
+    return Array.from(new Set(all)).filter((p) => !shown.includes(p))
+  }, [shown])
+
+  const chip = (p: string, extraStyle?: React.CSSProperties) => {
+    const active = p === selected
+    return (
+      <button
+        key={p}
+        type="button"
+        onClick={() => onSelect(p)}
+        aria-pressed={active}
+        style={{
+          flex: '0 0 auto',
+          padding: '4px 10px',
+          borderRadius: 999,
+          fontSize: 11,
+          fontFamily: 'inherit',
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+          border: active ? `1px solid ${HUNTER.THEME}` : `1px solid ${HUNTER.LINE}`,
+          background: active ? HUNTER.BRAND_PALE : '#fff',
+          color: active ? HUNTER.COPPER3 : HUNTER.INK_S,
+          fontWeight: active ? 700 : 400,
+          ...extraStyle,
+        }}
+      >
+        {periodLabel(p)}
+      </button>
+    )
+  }
+
+  return (
+    <div>
+      <div
+        className="macd-period-bar"
+        style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 6, WebkitOverflowScrolling: 'touch' }}
+      >
+        {shown.map((p) => chip(p))}
+        <button
+          type="button"
+          onClick={() => setMoreOpen((v) => !v)}
+          aria-expanded={moreOpen}
+          style={{
+            flex: '0 0 auto',
+            padding: '4px 10px',
+            borderRadius: 999,
+            fontSize: 11,
+            fontFamily: 'inherit',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            border: `1px dashed ${HUNTER.LINE}`,
+            background: moreOpen ? HUNTER.BRAND_PALE : '#fff',
+            color: HUNTER.INK_S,
+          }}
+        >
+          更多 {moreOpen ? '⌃' : '›'}
+        </button>
+      </div>
+
+      {moreOpen && (
+        <div
+          className="macd-period-more"
+          style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 6, WebkitOverflowScrolling: 'touch' }}
+        >
+          {moreList.map((p) => chip(p))}
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false)
+              onToggleMini()
+            }}
+            style={{
+              flex: '0 0 auto',
+              padding: '4px 10px',
+              borderRadius: 999,
+              fontSize: 11,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              border: `1px solid ${HUNTER.LINE}`,
+              background: '#fff',
+              color: HUNTER.INK_S,
+            }}
+          >
+            多周期小图
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false)
+              onOpenCustom()
+            }}
+            style={{
+              flex: '0 0 auto',
+              padding: '4px 10px',
+              borderRadius: 999,
+              fontSize: 11,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              border: `1px solid ${HUNTER.THEME}`,
+              background: '#fff',
+              color: HUNTER.COPPER3,
+            }}
+          >
+            自定义周期…
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 自定义周期面板：勾选显示哪些、上下移动、加 1~120 分钟；保存到本机浏览器。 */
+function PeriodCustomPanel({
+  visible,
+  onSave,
+  onCancel,
+}: {
+  visible: string[]
+  onSave: (list: string[]) => void
+  onCancel: () => void
+}) {
+  const [draft, setDraft] = useState<string[]>(visible)
+  const [minutes, setMinutes] = useState('')
+  const [err, setErr] = useState('')
+
+  const catalog = useMemo(() => Array.from(new Set([...PERIOD_CATALOG, ...draft])), [draft])
+  const addable = catalog.filter((p) => !draft.includes(p))
+
+  const move = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir
+    if (target < 0 || target >= draft.length) return
+    setDraft((d) => {
+      const next = [...d]
+      ;[next[idx], next[target]] = [next[target], next[idx]]
+      return next
+    })
+  }
+
+  const addCustom = () => {
+    const n = Number(minutes)
+    if (!Number.isInteger(n) || n < 1 || n > 120) {
+      setErr('请输入 1~120 的整数分钟')
+      return
+    }
+    const key = periodKeyForMinutes(n)
+    setErr('')
+    setMinutes('')
+    setDraft((d) => (d.includes(key) ? d : [...d, key]))
+  }
+
+  const save = () => {
+    if (draft.length < 2) {
+      setErr('至少保留 2 个周期')
+      return
+    }
+    onSave(draft)
+  }
+
+  const btnStyle: React.CSSProperties = {
+    border: `1px solid ${HUNTER.LINE}`,
+    background: '#fff',
+    borderRadius: 7,
+    padding: '2px 7px',
+    fontSize: 11,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+    color: HUNTER.INK_S,
+  }
+
+  return (
+    <div
+      style={{
+        border: `1px solid ${HUNTER.LINE}`,
+        borderRadius: 12,
+        background: '#FBF9F4',
+        padding: 12,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+      }}
+    >
+      <div style={{ fontSize: 12, fontWeight: 700, color: HUNTER.INK }}>自定义周期栏</div>
+      <div style={{ fontSize: 10.5, color: HUNTER.INK_F, lineHeight: 1.6 }}>
+        勾选要显示的周期、调整顺序；只保存在这台设备的浏览器里，不影响其他用户。
+        免费数据源不提供 5 秒 / 15 秒 K 线，这里只支持 1 分钟及以上。
+      </div>
+
+      <div>
+        <div style={{ fontSize: 11, color: HUNTER.INK_S, marginBottom: 5 }}>已显示（按顺序）</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {draft.map((p, idx) => (
+            <div
+              key={p}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                background: '#fff',
+                border: `1px solid ${HUNTER.LINE}`,
+                borderRadius: 8,
+                padding: '4px 8px',
+              }}
+            >
+              <span style={{ flex: 1, fontSize: 11.5, color: HUNTER.INK_S }}>{periodLabel(p)}</span>
+              <button type="button" onClick={() => move(idx, -1)} disabled={idx === 0} style={{ ...btnStyle, opacity: idx === 0 ? 0.4 : 1 }} aria-label={`上移 ${periodLabel(p)}`}>
+                ↑
+              </button>
+              <button type="button" onClick={() => move(idx, 1)} disabled={idx === draft.length - 1} style={{ ...btnStyle, opacity: idx === draft.length - 1 ? 0.4 : 1 }} aria-label={`下移 ${periodLabel(p)}`}>
+                ↓
+              </button>
+              <button type="button" onClick={() => setDraft((d) => d.filter((x) => x !== p))} style={btnStyle} aria-label={`移除 ${periodLabel(p)}`}>
+                移除
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {addable.length > 0 && (
+        <div>
+          <div style={{ fontSize: 11, color: HUNTER.INK_S, marginBottom: 5 }}>可添加</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+            {addable.map((p) => (
+              <button key={p} type="button" onClick={() => setDraft((d) => [...d, p])} style={btnStyle}>
+                + {periodLabel(p)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <div style={{ fontSize: 11, color: HUNTER.INK_S, marginBottom: 5 }}>自定义分钟周期（1~120）</div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="number"
+            min={1}
+            max={120}
+            inputMode="numeric"
+            value={minutes}
+            onChange={(e) => setMinutes(e.target.value)}
+            placeholder="例如 25"
+            style={{
+              width: 96,
+              padding: '4px 8px',
+              borderRadius: 7,
+              border: `1px solid ${HUNTER.LINE}`,
+              fontSize: 11.5,
+              fontFamily: 'inherit',
+              background: '#fff',
+              color: HUNTER.INK_S,
+            }}
+          />
+          <span style={{ fontSize: 11, color: HUNTER.INK_F }}>分钟</span>
+          <button type="button" onClick={addCustom} style={btnStyle}>
+            添加
+          </button>
+        </div>
+        <div style={{ fontSize: 10.5, color: HUNTER.INK_F, marginTop: 4 }}>
+          由 1 分钟或 5 分钟 K 线合成；样本不足 35 根时只显示「数据不足」，不猜方向。
+        </div>
+      </div>
+
+      {err && <div style={{ fontSize: 11, color: HUNTER.UP }}>{err}</div>}
+
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onClick={save}
+          style={{
+            border: `1px solid ${HUNTER.THEME}`,
+            background: HUNTER.BRAND_PALE,
+            color: HUNTER.COPPER3,
+            borderRadius: 8,
+            padding: '5px 14px',
+            fontSize: 11.5,
+            fontWeight: 700,
+            fontFamily: 'inherit',
+            cursor: 'pointer',
+          }}
+        >
+          保存
+        </button>
+        <button type="button" onClick={() => setDraft([...DEFAULT_PERIOD_BAR])} style={btnStyle}>
+          恢复默认
+        </button>
+        <button type="button" onClick={onCancel} style={btnStyle}>
+          取消
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// ── 4e. K 线 + MACD 主图（优先用多周期包，失败回退单周期接口） ─────
 function KlineMacdChart({
   code,
   period,
-  periods,
-  onPeriodChange,
   bundle,
   bundleLoading,
   bundleError,
 }: {
   code: string
   period: string
-  periods: string[]
-  onPeriodChange: (p: string) => void
   bundle: ChartBundle | null
   bundleLoading: boolean
   bundleError: string
@@ -980,7 +1396,7 @@ function KlineMacdChart({
     () => (chartValid ? buildKlineOption(data as ChartResponse, signals, period) : null),
     [data, chartValid, signals, period],
   )
-  const titleLabel = PERIOD_LABEL[period] || data?.period_label || period
+  const titleLabel = periodLabel(period)
 
   return (
     <div>
@@ -988,29 +1404,8 @@ function KlineMacdChart({
         图 2 · {data?.name || bundle?.name || ''} · {titleLabel} K线 + MACD
       </div>
       <div style={{ fontSize: 10.5, color: HUNTER.INK_F, marginBottom: 6, lineHeight: 1.6 }}>
-        <span style={{ color: HUNTER.UP }}>红标=顶背离（风险）</span> ·{' '}
-        <span style={{ color: HUNTER.DN }}>绿标=底背离（机会）</span> · 空心=孕育中 · 实心=已确认
-      </div>
-      <div style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 6, WebkitOverflowScrolling: 'touch' }}>
-        {(periods.length ? periods : PERIOD_ORDER).map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => onPeriodChange(p)}
-            style={{
-              flex: '0 0 auto',
-              padding: '4px 10px',
-              borderRadius: 999,
-              fontSize: 11,
-              cursor: 'pointer',
-              border: p === period ? `1px solid ${HUNTER.THEME}` : `1px solid ${HUNTER.LINE}`,
-              background: p === period ? HUNTER.BRAND_PALE : '#fff',
-              color: p === period ? HUNTER.COPPER3 : HUNTER.INK_S,
-            }}
-          >
-            {PERIOD_LABEL[p] || p}
-          </button>
-        ))}
+        <span style={{ color: HUNTER.UP }}>红标「顶」=顶背离（风险）</span> ·{' '}
+        <span style={{ color: HUNTER.DN }}>绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认
       </div>
 
       {fallbackNote && !loading && (
@@ -1025,7 +1420,7 @@ function KlineMacdChart({
         <div style={{ height: 160, borderRadius: 10, background: '#F2F1EE', border: `1px dashed ${HUNTER.LINE}`, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, padding: 12, textAlign: 'center' }}>
           <AlertTriangle size={16} style={{ color: HUNTER.INK_F }} />
           <div style={{ fontSize: 13, fontWeight: 600, color: HUNTER.INK_S }}>— 暂无可用图表数据</div>
-          <div style={{ fontSize: 11, color: HUNTER.INK_F }}>{error || '该周期数据源暂未返回'}</div>
+          <div style={{ fontSize: 11, color: HUNTER.INK_F }}>{error || '这个周期数据源暂未返回'}</div>
         </div>
       )}
 
@@ -1033,7 +1428,8 @@ function KlineMacdChart({
         <div style={{ width: '100%', overflow: 'hidden' }}>
           <ReactECharts option={option} style={{ height: 320, width: '100%' }} notMerge lazyUpdate opts={{ renderer: 'canvas' }} />
           <div style={{ fontSize: 10.5, color: HUNTER.INK_F, lineHeight: 1.6 }}>
-            蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；周顶/日底等徽章来自后端背离判定，悬浮查看点位与 DIF。
+            蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；图内只标当前周期，顶/底两个字来自后端背离判定，悬浮看周期、状态、点位与 DIF。
+            {data?.synthetic ? ` 本周期由${periodLabel(data.synthetic)}合成。` : ''}
             {data?.source ? ` 数据源：${data.source}` : ''}
           </div>
         </div>
@@ -1279,6 +1675,10 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
   const [selectedCode, setSelectedCode] = useState(hints?.focus_code || items[0]?.code || '000001.SH')
   const [selectedPeriod, setSelectedPeriod] = useState('1d')
   const [showDiag, setShowDiag] = useState(false)
+  /** 周期栏（本机浏览器保存）与自定义面板 / 多周期小图开关 */
+  const [periodBar, setPeriodBar] = useState<string[]>(() => loadPeriodBar())
+  const [customOpen, setCustomOpen] = useState(false)
+  const [miniOpen, setMiniOpen] = useState(false)
   /** 多周期包：跨周期信号 + 六周期 K 线（主图 / 信号带 / 小图共用一次请求） */
   const [bundle, setBundle] = useState<ChartBundle | null>(null)
   const [bundleLoading, setBundleLoading] = useState(true)
@@ -1289,13 +1689,16 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
   const [reportError, setReportError] = useState('')
   const [reportNotice, setReportNotice] = useState('')
 
+  // 只有当前选中的是「核心六周期」之外时才多请求一个周期；切核心周期不重复打接口
+  const extraPeriod = isExtraPeriod(selectedPeriod) ? selectedPeriod : ''
+
   useEffect(() => {
     let alive = true
     const ctrl = new AbortController()
     setBundleLoading(true)
     setBundleError('')
     setBundle(null)
-    loadBundle(selectedCode, 120, 60, ctrl.signal)
+    loadBundle(selectedCode, 120, 60, extraPeriod, ctrl.signal)
       .then((res) => {
         if (!alive) return
         setBundle(res)
@@ -1311,11 +1714,16 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
       alive = false
       ctrl.abort()
     }
-  }, [selectedCode])
+  }, [selectedCode, extraPeriod])
 
   const selectedItem = useMemo(() => items.find((it) => it.code === selectedCode) || items[0], [items, selectedCode])
-  const periods = hints?.chart_periods?.length ? hints.chart_periods : [...PERIOD_ORDER]
   const invalidation = hints?.invalidation
+
+  const handleSavePeriodBar = (list: string[]) => {
+    setPeriodBar(list)
+    savePeriodBar(list)
+    setCustomOpen(false)
+  }
 
   /**
    * 生成完整报告（HTML）+ markdown 交给右侧面板。
@@ -1437,16 +1845,35 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
           loading={bundleLoading}
           error={bundleError}
         />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <PeriodBar
+            visible={periodBar}
+            selected={selectedPeriod}
+            onSelect={setSelectedPeriod}
+            onOpenCustom={() => setCustomOpen((v) => !v)}
+            onToggleMini={() => setMiniOpen((v) => !v)}
+          />
+          {customOpen && (
+            <PeriodCustomPanel
+              visible={periodBar}
+              onSave={handleSavePeriodBar}
+              onCancel={() => setCustomOpen(false)}
+            />
+          )}
+        </div>
         <KlineMacdChart
           code={selectedCode}
           period={selectedPeriod}
-          periods={periods}
-          onPeriodChange={setSelectedPeriod}
           bundle={bundle}
           bundleLoading={bundleLoading}
           bundleError={bundleError}
         />
-        <MiniPeriodCharts bundle={bundle} loading={bundleLoading} />
+        <MiniPeriodCharts
+          bundle={bundle}
+          loading={bundleLoading}
+          open={miniOpen}
+          onToggle={() => setMiniOpen((v) => !v)}
+        />
 
         <div>
           <button

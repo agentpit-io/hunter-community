@@ -20,12 +20,27 @@
 const PERIOD_ORDER = ['5m', '15m', '30m', '60m', '1d', '1w'] as const
 
 const PERIOD_LABEL: Record<string, string> = {
+  '1m': '1分钟',
   '5m': '5分钟',
+  '10m': '10分钟',
   '15m': '15分钟',
   '30m': '30分钟',
   '60m': '60分钟',
   '1d': '日线',
+  '45d': '45日线',
   '1w': '周线',
+  '1M': '月线',
+  '1q': '季线',
+  '1y': '年线',
+}
+
+const CUSTOM_PERIOD_RE = /^custom:(\d{1,3})m$/
+
+/** 周期的中文名；自定义周期（custom:25m）显示「25分钟」。 */
+function periodLabel(p: string): string {
+  if (PERIOD_LABEL[p]) return PERIOD_LABEL[p]
+  const m = CUSTOM_PERIOD_RE.exec(p)
+  return m ? `${Number(m[1])}分钟` : p
 }
 
 const PERIOD_SHORT: Record<string, string> = {
@@ -268,7 +283,9 @@ function gearDiagnosis(item: any): string {
 interface ChartLike {
   ok?: boolean
   name?: string
+  period?: string
   period_label?: string
+  synthetic?: string | null
   source?: string
   message?: string
   error?: string
@@ -325,6 +342,7 @@ function chartReason(chart: any): string {
 interface ReportSignal {
   period: string
   tag: string
+  label_short?: string
   kind: string
   state: string
   t: string
@@ -333,9 +351,13 @@ interface ReportSignal {
   p1_price?: number | null
   dif?: number | null
   period_label?: string
+  synthetic?: string | null
 }
 
-const PERIOD_RANK: Record<string, number> = { '1w': 6, '1d': 5, '60m': 4, '30m': 3, '15m': 2, '5m': 1 }
+const PERIOD_RANK: Record<string, number> = {
+  '1y': 12, '1q': 11, '1M': 10, '45d': 9, '1w': 6, '1d': 5,
+  '60m': 4, '30m': 3, '15m': 2, '10m': 1.6, '5m': 1, '1m': 0.5,
+}
 
 function dayOf(t: unknown): string {
   const s = String(t ?? '')
@@ -388,6 +410,14 @@ function selectReportSignals(
     .slice(0, maxCount)
 }
 
+function reportSignalDetail(sig: ReportSignal): string {
+  const period = periodLabel(sig.period)
+  const kind = sig.kind === 'top' ? '顶背离' : '底背离'
+  const state = sig.state === 'confirmed' ? '已确认' : '孕育中'
+  const synth = sig.synthetic ? `<br/>由${esc(periodLabel(sig.synthetic))}合成` : ''
+  return `${esc(period)} · ${kind} · ${state}<br/>${esc(sig.t)} · 价格 ${fmt(sig.price)} · DIF ${fmt(sig.dif, 3)}${synth}`
+}
+
 function reportMarkPointData(
   bars: Array<{ t: string; h: number; l: number }>,
   aligned: Array<{ sig: ReportSignal; barIndex: number }>,
@@ -400,7 +430,7 @@ function reportMarkPointData(
     perBar.set(a.barIndex, n + 1)
     return true
   })
-  // 同一根 K 线上多个周期信号：按「同 bar + 同方向」横向错开
+  // 同一根 K 线上多个信号：按「同 bar + 同方向」横向错开（一个字宽约 20）
   const totals = new Map<string, number>()
   for (const a of capped) {
     const k = `${a.barIndex}|${a.sig.kind}`
@@ -411,24 +441,25 @@ function reportMarkPointData(
     const bar = bars[barIndex]
     const top = sig.kind === 'top'
     const color = top ? C.up : C.dn
-    const label = `${sig.tag}${sig.state === 'confirmed' ? '' : '·孕育'}`
+    // 报告图内同样只写一个字：顶 / 底
+    const label = sig.label_short === '顶' || sig.label_short === '底' ? sig.label_short : top ? '顶' : '底'
     const key = `${barIndex}|${sig.kind}`
     const i = seen.get(key) || 0
     seen.set(key, i + 1)
     const n = totals.get(key) || 1
-    const dx = n > 1 ? Math.round((i - (n - 1) / 2) * 48) : 0
+    const dx = n > 1 ? Math.round((i - (n - 1) / 2) * 22) : 0
     const confirmed = sig.state === 'confirmed'
     return {
       name: label,
       coord: [bar.t, top ? bar.h : bar.l],
       symbol: 'roundRect',
-      symbolSize: [label.length >= 4 ? 46 : 38, 18],
-      symbolOffset: [dx, top ? -18 : 18],
+      symbolSize: [20, 18],
+      symbolOffset: [dx, top ? -14 : 14],
       itemStyle: confirmed
         ? { color, borderColor: color, borderWidth: 1 }
         : { color: '#fff', borderColor: color, borderWidth: 1.5 },
-      label: { formatter: label, color: confirmed ? '#fff' : color, fontSize: 9, fontWeight: 600 },
-      sigDetail: `${sig.tag} · ${confirmed ? '已确认' : '孕育中'}<br/>${esc(sig.t)} · ${fmt(sig.price)} · DIF ${fmt(sig.dif, 3)}`,
+      label: { formatter: label, color: confirmed ? '#fff' : color, fontSize: 10, fontWeight: 700 },
+      sigDetail: reportSignalDetail(sig),
     }
   })
 }
@@ -454,25 +485,22 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     itemStyle: { color: v >= 0 ? C.up : C.dn },
   }))
 
-  const selfSignal = selectedPeriod ? signals.find((s) => s.period === selectedPeriod) : undefined
-  const p1Label = selfSignal && selfSignal.state === 'brewing' ? `${selfSignal.tag}孕育` : ''
-  const p2Label = selfSignal && selfSignal.state === 'confirmed' ? `${selfSignal.tag}确认` : ''
-
+  // P1/P2 只留淡虚线，文字全部撤掉；技术细节只进悬浮提示
   const markLines: any[] = []
   const p1 = data.markers?.p1
   const p2 = data.markers?.p2
   if (p1 && timeSet.has(p1.t)) {
     markLines.push({
       xAxis: p1.t,
-      lineStyle: { type: 'dashed', color: C.inkF, width: 1 },
-      label: { show: !!p1Label, formatter: p1Label, position: 'insideEndTop', fontSize: 9.5, color: C.inkS },
+      lineStyle: { type: 'dashed', color: C.inkF, width: 1, opacity: 0.55 },
+      label: { show: false },
     })
   }
   if (p2 && timeSet.has(p2.t)) {
     markLines.push({
       xAxis: p2.t,
-      lineStyle: { type: 'dashed', color: C.theme, width: 1 },
-      label: { show: !!p2Label, formatter: p2Label, position: 'insideEndBottom', fontSize: 9.5, color: C.theme },
+      lineStyle: { type: 'dashed', color: C.theme, width: 1, opacity: 0.55 },
+      label: { show: false },
     })
   }
   const levels = data.levels || {}
@@ -497,10 +525,11 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     })
   }
 
-  // 跨周期信号：只标已确认，最多 8 个
-  const aligned = alignSignalsToBars(bars, signals)
-  const confirmed = selectReportSignals(aligned.filter((a) => a.sig.state === 'confirmed'), 8)
-  const markPointData = reportMarkPointData(bars, confirmed)
+  // 图内只画当前聚焦周期自己的信号（已确认实心 / 孕育中空心），不混其它周期
+  const ownSignals = selectedPeriod ? signals.filter((s) => s.period === selectedPeriod) : signals
+  const aligned = alignSignalsToBars(bars, ownSignals)
+  const chosen = selectReportSignals(aligned, 8)
+  const markPointData = reportMarkPointData(bars, chosen)
 
   const signalsByIndex = new Map<number, ReportSignal[]>()
   for (const a of aligned) {
@@ -517,7 +546,7 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     if (p1 && p1.t === bar.t) rows.push(`前次钝化点 ${fmt(p1.price)} · DIF ${fmt(p1.dif, 3)}`)
     if (p2 && p2.t === bar.t) rows.push(`后次极值点 ${fmt(p2.price)} · DIF ${fmt(p2.dif, 3)}`)
     for (const s of signalsByIndex.get(idx) || []) {
-      rows.push(`${esc(s.tag)}${s.state === 'confirmed' ? '确认' : '孕育'} · ${fmt(s.price)} · DIF ${fmt(s.dif, 3)}`)
+      rows.push(reportSignalDetail(s))
     }
     return rows.join('<br/>')
   }
@@ -652,7 +681,7 @@ function buildContext(data: any): FocusContext {
 function focusTitle(ctx: FocusContext): string {
   const name = ctx.focusItem?.name ? String(ctx.focusItem.name) : '聚焦指数'
   const code = ctx.focusItem?.code ? String(ctx.focusItem.code) : ctx.focusCode || '—'
-  const period = ctx.focusPeriod ? PERIOD_LABEL[ctx.focusPeriod] || ctx.focusPeriod : '—'
+  const period = ctx.focusPeriod ? periodLabel(ctx.focusPeriod) : '—'
   return `${name}（${code}）· ${period}`
 }
 
@@ -750,7 +779,7 @@ export function buildMacdReportMarkdown(data: any, turnText?: string, bundle?: a
     lines.push('| --- | --- | --- | --- | --- |')
     for (const s of signList) {
       lines.push(
-        `| ${mdCell(PERIOD_LABEL[s.period] || s.period)} | ${mdCell(s.tag)} | ${s.state === 'confirmed' ? '已确认' : '孕育中'} | ${mdCell(s.t)} | ${fmt(s.price)} |`,
+        `| ${mdCell(periodLabel(s.period))} | ${mdCell(s.tag)} | ${s.state === 'confirmed' ? '已确认' : '孕育中'} | ${mdCell(s.t)} | ${fmt(s.price)} |`,
       )
     }
   }
@@ -898,12 +927,14 @@ function klineSection(chart: any, signals: ReportSignal[] = []): string {
   if (!chartUsable(chart)) {
     return `<div class="chart-card"><div class="chart-empty"><div class="ce-title">图表数据暂未返回 —</div><div class="ce-note">${esc(chartReason(chart))}</div></div></div>`
   }
-  const title = `${text(chart.name)} ${text(chart.period_label)} K线 + MACD`
+  const title = `${text(chart.name)} ${text(chart.period_label || periodLabel(chart.period || ''))} K线 + MACD`
   const note = chart.source ? `数据源：${esc(chart.source)}` : ''
-  const marked = signals.filter((s) => s.state === 'confirmed').length
+  // 图内只标聚焦周期；统计也按同一口径，避免把其它周期的信号算进来
+  const own = chart.period ? signals.filter((s) => s.period === chart.period) : signals
+  const marked = own.filter((s) => s.state === 'confirmed').length
   return `<div class="chart-card"><div class="chart-title">${esc(title)}</div>
-<div class="legend"><span class="lg-up">红标=顶背离（风险）</span> · <span class="lg-dn">绿标=底背离（机会）</span> · 空心=孕育中 · 实心=已确认${marked ? ` · 本图已标 ${marked} 个确认信号` : ''}</div>
-<div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；周顶/日底等徽章来自后端背离判定，悬浮查看点位与 DIF。${note}</div></div>`
+<div class="legend"><span class="lg-up">红标「顶」=顶背离（风险）</span> · <span class="lg-dn">绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认${marked ? ` · 本图已标 ${marked} 个确认信号` : ''}</div>
+<div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；图内只标当前周期，顶/底两个字来自后端背离判定，悬浮查看周期、状态、点位与 DIF。${note}</div></div>`
 }
 
 function signalListSection(bundle: any): string {
@@ -912,11 +943,11 @@ function signalListSection(bundle: any): string {
     return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">跨周期信号暂未返回</div><div class="ce-note">多周期包接口未返回数据；本报告 K 线仍为单周期接口结果。</div></div>`
   }
   if (!signals.length) {
-    return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">当前无确认背离，继续观察</div><div class="ce-note">六个周期均未产出顶/底背离信号。</div></div>`
+    return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">当前无确认背离，继续观察</div><div class="ce-note">核心周期均未产出顶/底背离信号。</div></div>`
   }
   const rows = signals
     .map(
-      (s) => `<tr><td>${esc(PERIOD_LABEL[s.period] || s.period)}</td><td class="c"><span class="sig-tag ${s.kind === 'top' ? 'sig-top' : 'sig-bottom'}${s.state === 'confirmed' ? '' : ' sig-brew'}">${esc(s.tag)}</span></td><td class="c">${s.state === 'confirmed' ? '已确认' : '孕育中'}</td><td>${esc(text(s.t))}</td><td>${esc(fmt(s.price))}</td></tr>`,
+      (s) => `<tr><td>${esc(periodLabel(s.period))}</td><td class="c"><span class="sig-tag ${s.kind === 'top' ? 'sig-top' : 'sig-bottom'}${s.state === 'confirmed' ? '' : ' sig-brew'}">${esc(s.tag)}</span></td><td class="c">${s.state === 'confirmed' ? '已确认' : '孕育中'}</td><td>${esc(text(s.t))}</td><td>${esc(fmt(s.price))}</td></tr>`,
     )
     .join('')
   return `<div class="table-scroll"><table class="summary"><thead><tr><th>周期</th><th class="c">标签</th><th class="c">状态</th><th>时间</th><th>价位</th></tr></thead><tbody>${rows}</tbody></table></div>`
