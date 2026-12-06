@@ -279,6 +279,187 @@ function gearDiagnosis(item: any): string {
   return parts.length ? parts.join(' · ') : '六周期均未触发'
 }
 
+// ── 九转（TD 序列） ───────────────────────────────────────────────
+const TD_BUY = '#2F6F8F'
+const TD_SELL = '#7A5AA0'
+const TD_RISK = '#B4652A'
+
+interface TdSeriesPoint {
+  t: string
+  setup: number
+  setup_dir?: string | null
+  countdown?: number | null
+  countdown_dir?: string | null
+}
+
+interface TdResult {
+  status?: string
+  rule_version?: string
+  period?: string
+  bar_count?: number
+  last_bar_t?: string | null
+  direction?: string | null
+  setup_count?: number
+  setup_completed?: boolean
+  setup_perfected?: boolean
+  setup_completed_at?: string | null
+  countdown_count?: number
+  countdown_completed?: boolean
+  countdown_completed_at?: string | null
+  tdst?: number | null
+  risk_level?: number | null
+  invalidated?: boolean
+  invalid_reason?: string
+  events?: Array<Record<string, unknown>>
+  series?: TdSeriesPoint[]
+}
+
+function tdDirOf(v: unknown): 'buy' | 'sell' {
+  return v === 'sell' ? 'sell' : 'buy'
+}
+
+function tdPointDetail(period: string, s: TdSeriesPoint): string {
+  const rows: string[] = []
+  if (s.setup) {
+    const sell = tdDirOf(s.setup_dir) === 'sell'
+    rows.push(`九转 · ${esc(periodLabel(period))} · ${sell ? '卖出' : '买入'}结构 ${s.setup}/9${s.setup === 9 ? '（完成）' : ''}`)
+  }
+  if (s.countdown) {
+    const sell = tdDirOf(s.countdown_dir) === 'sell'
+    rows.push(`九转 · ${esc(periodLabel(period))} · ${sell ? '卖出' : '买入'} Countdown ${s.countdown}/13${s.countdown === 13 ? '（完成）' : ''}`)
+  }
+  return rows.join('<br/>')
+}
+
+function tdReportMarkPointData(
+  bars: Array<{ t: string; h: number; l: number }>,
+  td: TdResult | undefined,
+  macdBarIndexes: Set<number>,
+): any[] {
+  if (!td || td.status !== 'ok' || !Array.isArray(td.series)) return []
+  const indexByTime = new Map(bars.map((b, i) => [b.t, i]))
+  const out: any[] = []
+  for (const s of td.series) {
+    const idx = indexByTime.get(s.t)
+    if (idx === undefined) continue
+    const bar = bars[idx]
+    const extra = macdBarIndexes.has(idx) ? 14 : 0
+    if (s.setup) {
+      const isNine = s.setup === 9
+      const sell = tdDirOf(s.setup_dir) === 'sell'
+      const color = sell ? TD_SELL : TD_BUY
+      const offset = (isNine ? 32 : 18) + extra
+      out.push({
+        name: `九转${s.setup}`,
+        coord: [bar.t, sell ? bar.h : bar.l],
+        symbol: 'circle',
+        symbolSize: isNine ? 18 : 11,
+        symbolOffset: [0, sell ? -offset : offset],
+        itemStyle: isNine
+          ? { color, borderColor: color, borderWidth: 1 }
+          : { color: '#fff', borderColor: color, borderWidth: 1.1 },
+        label: {
+          formatter: String(s.setup),
+          color: isNine ? '#fff' : color,
+          fontSize: isNine ? 10 : 7.5,
+          fontWeight: 700,
+        },
+        sigDetail: tdPointDetail(td.period || '', s),
+      })
+    }
+    if (s.countdown) {
+      const is13 = s.countdown === 13
+      const sell = tdDirOf(s.countdown_dir) === 'sell'
+      const color = sell ? TD_SELL : TD_BUY
+      const offset = (is13 ? 34 : 31) + extra
+      out.push({
+        name: `九转${s.countdown}`,
+        coord: [bar.t, sell ? bar.h : bar.l],
+        symbol: 'circle',
+        symbolSize: is13 ? 19 : 11,
+        symbolOffset: [0, sell ? -offset : offset],
+        itemStyle: is13
+          ? { color, borderColor: '#fff', borderWidth: 1 }
+          : { color: '#fff', borderColor: color, borderWidth: 1.1 },
+        label: {
+          formatter: String(s.countdown),
+          color: is13 ? '#fff' : color,
+          fontSize: is13 ? 10 : 7.5,
+          fontWeight: 700,
+        },
+        sigDetail: tdPointDetail(td.period || '', s),
+      })
+    }
+  }
+  return out
+}
+
+function tdReportMarkLines(td: TdResult | undefined): any[] {
+  if (!td || td.status !== 'ok') return []
+  const out: any[] = []
+  const buy = td.direction !== 'sell'
+  const color = buy ? TD_BUY : TD_SELL
+  if (num(td.tdst) !== null) {
+    out.push({
+      yAxis: td.tdst as number,
+      lineStyle: { type: 'dashed', color, width: 1.1, opacity: td.invalidated ? 0.4 : 0.9 },
+      label: {
+        formatter: `TDST ${buy ? '支撑' : '阻力'} ${fmt(td.tdst)}${td.invalidated ? '（已失效）' : ''}`,
+        position: 'insideEndTop',
+        fontSize: 9,
+        color,
+      },
+    })
+  }
+  if (num(td.risk_level) !== null) {
+    out.push({
+      yAxis: td.risk_level as number,
+      lineStyle: { type: 'dotted', color: TD_RISK, width: 1.3 },
+      label: {
+        formatter: `风险线 ${fmt(td.risk_level)}`,
+        position: 'insideEndBottom',
+        fontSize: 9,
+        color: TD_RISK,
+      },
+    })
+  }
+  return out
+}
+
+/** 九转清单：只返回有已完成结构的周期；没有就空数组（报告里写「暂无」）。 */
+function tdReportRows(bundle: any): Array<Record<string, string>> {
+  const periods = bundle?.periods
+  if (!periods || typeof periods !== 'object') return []
+  const rows: Array<Record<string, string>> = []
+  const extra = typeof bundle?.extra_period === 'string' ? bundle.extra_period : ''
+  const list: string[] = [...PERIOD_ORDER]
+  if (extra && !list.includes(extra)) list.push(extra)
+  for (const p of list) {
+    const td: TdResult | undefined = periods[p]?.td_summary
+    if (!td || td.status !== 'ok' || !td.setup_completed) continue
+    const direction = td.direction === 'sell' ? '卖出' : '买入'
+    const phase = td.countdown_completed
+      ? 'Countdown 13/13'
+      : td.countdown_count
+        ? `Countdown ${td.countdown_count}/13`
+        : 'Setup 9'
+    const status = td.invalidated
+      ? `已失效（${td.invalid_reason === 'risk_break' ? '风险线被突破' : 'TDST 被突破'}）`
+      : '进行中'
+    rows.push({
+      period: periodLabel(p),
+      direction,
+      phase,
+      perfected: td.setup_perfected ? '是' : '否',
+      tdst: fmt(td.tdst),
+      risk: fmt(td.risk_level),
+      status,
+      time: text(td.setup_completed_at),
+    })
+  }
+  return rows
+}
+
 // ── K 线图 option（与卡片 buildKlineOption 一致） ─────────────────
 interface ChartLike {
   ok?: boolean
@@ -305,6 +486,7 @@ interface ChartLike {
     swing_low?: number | null
     invalidation?: number | null
   }
+  td?: TdResult
 }
 
 function ma(values: number[], n: number): Array<number | null> {
@@ -537,11 +719,26 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     })
   }
 
+  // 九转图层：TDST 虚线 / 风险线点线；9、13 用圆形数字，和 MACD 的圆角矩形区分。
+  const td = data.td
+  markLines.push(...tdReportMarkLines(td))
+
   // 图内只画当前聚焦周期自己的信号（已确认实心 / 孕育中空心），不混其它周期
   const ownSignals = selectedPeriod ? signals.filter((s) => s.period === selectedPeriod) : signals
   const aligned = alignSignalsToBars(bars, ownSignals)
   const chosen = selectReportSignals(aligned, 8)
   const markPointData = reportMarkPointData(bars, chosen)
+  const macdBarIndexes = new Set(chosen.map((a) => a.barIndex))
+  const tdPoints = tdReportMarkPointData(bars, td, macdBarIndexes)
+  const allMarkPointData = [...markPointData, ...tdPoints]
+  const barIndexByTime = new Map(times.map((t, i) => [t, i]))
+  const tdByIndex = new Map<number, TdSeriesPoint>()
+  if (Array.isArray(td?.series)) {
+    for (const s of td!.series!) {
+      const idx = barIndexByTime.get(s.t)
+      if (idx !== undefined) tdByIndex.set(idx, s)
+    }
+  }
 
   const signalsByIndex = new Map<number, ReportSignal[]>()
   for (const a of aligned) {
@@ -560,6 +757,8 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     for (const s of signalsByIndex.get(idx) || []) {
       rows.push(reportSignalDetail(s))
     }
+    const tdp = tdByIndex.get(idx)
+    if (tdp) rows.push(tdPointDetail(td?.period || selectedPeriod || '', tdp))
     return rows.join('<br/>')
   }
 
@@ -578,7 +777,7 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#5B5248', fontSize: 10 } },
     grid: [
-      { left: 48, right: 64, top: 12, height: '50%' },
+      { left: 48, right: 64, top: 24, height: '47%' },
       { left: 48, right: 64, top: '64%', height: '15%' },
       { left: 48, right: 64, top: '84%', height: '11%' },
     ],
@@ -611,8 +810,8 @@ function buildKlineOption(data: ChartLike, signals: ReportSignal[] = [], selecte
         clip: false,
         itemStyle: { color: C.up, color0: C.dn, borderColor: C.up, borderColor0: C.dn },
         markLine: { symbol: ['none', 'none'], silent: true, data: markLines },
-        markPoint: markPointData.length
-          ? { data: markPointData, tooltip: { formatter: (p: any) => String(p?.data?.sigDetail || '') } }
+        markPoint: allMarkPointData.length
+          ? { data: allMarkPointData, tooltip: { formatter: (p: any) => String(p?.data?.sigDetail || '') } }
           : undefined,
       },
       { name: 'MA5', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: ma(closes, 5), showSymbol: false, lineStyle: { width: 1, color: '#B06A32' }, itemStyle: { color: '#B06A32' } },
@@ -797,8 +996,29 @@ export function buildMacdReportMarkdown(data: any, turnText?: string, bundle?: a
   }
   lines.push('')
 
-  // 五、各指数摘要
-  lines.push('## 五、各指数摘要')
+  // 五、九转清单（TD 序列 v1-cn）
+  lines.push('## 五、九转清单')
+  lines.push('')
+  const tdRows = tdReportRows(bundle)
+  if (!bundle) {
+    lines.push('> 九转数据暂未返回（多周期包接口未返回数据）。')
+  } else if (!tdRows.length) {
+    lines.push('> 六个核心周期当前没有已完成的九转结构。')
+  } else {
+    lines.push('| 周期 | 方向 | 阶段 | 完美 | TDST | Risk | 状态 | 时间 |')
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |')
+    for (const r of tdRows) {
+      lines.push(
+        `| ${mdCell(r.period)} | ${mdCell(r.direction)} | ${mdCell(r.phase)} | ${mdCell(r.perfected)} | ${mdCell(r.tdst)} | ${mdCell(r.risk)} | ${mdCell(r.status)} | ${mdCell(r.time)} |`,
+      )
+    }
+    lines.push('')
+    lines.push('> 规则版本 v1-cn：Setup 9 只是预警，Countdown 13 是更重的衰竭信号；TDST / 风险线被收盘反向突破即失效。九转不构成买卖建议，也不提供胜率或概率。')
+  }
+  lines.push('')
+
+  // 六、各指数摘要
+  lines.push('## 六、各指数摘要')
   lines.push('')
   lines.push('| 指数 | 点位 | 涨跌幅 | 预警等级 | 齿轮诊断 | 有效期 |')
   lines.push('| --- | --- | --- | --- | --- | --- |')
@@ -813,10 +1033,10 @@ export function buildMacdReportMarkdown(data: any, turnText?: string, bundle?: a
   }
   lines.push('')
 
-  // 五、模型结论
+  // 七、模型结论
   const turn = typeof turnText === 'string' ? turnText.trim() : ''
   if (turn) {
-    lines.push('## 六、模型结论')
+    lines.push('## 七、模型结论')
     lines.push('')
     lines.push(turn)
     lines.push('')
@@ -945,9 +1165,12 @@ function klineSection(chart: any, signals: ReportSignal[] = []): string {
   const own = chart.period ? signals.filter((s) => s.period === chart.period) : signals
   const marked = own.filter((s) => s.state === 'confirmed').length
   const signalNote = chart.signal_note ? `<div class="chart-note" style="color:#4B423A">${esc(chart.signal_note)}</div>` : ''
+  const tdNote = chart.td && chart.td.status === 'ok'
+    ? ` · <span class="lg-td">圆形数字=九转计数</span>（9/13 为关键节点，蓝圈买入、紫圈卖出；虚线 TDST、点线风险线）`
+    : ''
   return `<div class="chart-card"><div class="chart-title">${esc(title)}</div>${signalNote}
-<div class="legend"><span class="lg-up">红标「顶」=顶背离（风险）</span> · <span class="lg-dn">绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认${marked ? ` · 本图已标 ${marked} 个确认信号` : ''}</div>
-<div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；图内只标当前周期，顶/底两个字来自后端背离判定，悬浮查看周期、状态、点位与 DIF。${note}</div></div>`
+<div class="legend"><span class="lg-up">红标「顶」=顶背离（风险）</span> · <span class="lg-dn">绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认${marked ? ` · 本图已标 ${marked} 个确认信号` : ''}${tdNote}</div>
+<div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；图内只标当前周期，顶/底两个字来自后端背离判定，九转 9/13 来自 TD 序列 v1-cn，悬浮查看周期、状态、点位与计数。${note}</div></div>`
 }
 
 function signalListSection(bundle: any): string {
@@ -964,6 +1187,23 @@ function signalListSection(bundle: any): string {
     )
     .join('')
   return `<div class="table-scroll"><table class="summary"><thead><tr><th>周期</th><th class="c">标签</th><th class="c">状态</th><th>时间</th><th>价位</th></tr></thead><tbody>${rows}</tbody></table></div>`
+}
+
+function tdListSection(bundle: any): string {
+  if (!bundle) {
+    return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">九转数据暂未返回</div><div class="ce-note">多周期包接口未返回数据；本报告 K 线仍为单周期接口结果。</div></div>`
+  }
+  const rows = tdReportRows(bundle)
+  if (!rows.length) {
+    return `<div class="chart-empty" style="height:auto;padding:16px"><div class="ce-title">六个核心周期当前没有已完成的九转结构</div><div class="ce-note">Setup 9 / Countdown 13 均未形成，时间维度暂无信号。</div></div>`
+  }
+  const body = rows
+    .map(
+      (r) => `<tr><td>${esc(r.period)}</td><td class="c">${esc(r.direction)}</td><td class="c">${esc(r.phase)}</td><td class="c">${esc(r.perfected)}</td><td>${esc(r.tdst)}</td><td>${esc(r.risk)}</td><td>${esc(r.status)}</td><td>${esc(r.time)}</td></tr>`,
+    )
+    .join('')
+  return `<div class="table-scroll"><table class="summary"><thead><tr><th>周期</th><th class="c">方向</th><th class="c">阶段</th><th class="c">完美</th><th>TDST</th><th>Risk</th><th>状态</th><th>时间</th></tr></thead><tbody>${body}</tbody></table></div>
+<div class="legend">规则版本 v1-cn：Setup 9 只是预警，Countdown 13 是更重的衰竭信号；TDST / 风险线被收盘反向突破即失效。九转不构成买卖建议，也不提供胜率或概率。</div>`
 }
 
 function radarSection(ctx: FocusContext, dims: RadarDim[]): string {
@@ -1023,6 +1263,7 @@ td .sub{display:block;font-size:10px;color:var(--ink-f);font-weight:400}
 .legend{font-size:11px;color:var(--ink-f);margin-top:6px;line-height:1.7}
 .lg-up{color:var(--up);font-weight:600}
 .lg-dn{color:var(--dn);font-weight:600}
+.lg-td{color:${TD_BUY};font-weight:600}
 .sig-tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;color:#fff;white-space:nowrap}
 .sig-top{background:var(--up)}
 .sig-bottom{background:var(--dn)}
@@ -1111,6 +1352,7 @@ export function buildMacdReportHtml(data: any, chart: any | null, turnText?: str
   parts.push(hSection(`聚焦指数 · ${focusTitle(ctx)}`, focusSection(ctx)))
   parts.push(hSection('K线 / MACD 主图', klineSection(chart, reportSignals)))
   parts.push(hSection('跨周期信号清单', signalListSection(bundle)))
+  parts.push(hSection('九转清单（TD 序列 v1-cn）', tdListSection(bundle)))
   parts.push(hSection('四维共振雷达', radarSection(ctx, dims)))
   parts.push(hSection('齿轮传导链', gearSegments(ctx)))
   parts.push(hSection('各指数摘要', summarySection(ctx)))

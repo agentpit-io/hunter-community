@@ -17,6 +17,19 @@ import { HUNTER } from '../../../lib/hunter-theme'
 import ReportPreviewButton from '../ReportPreviewButton'
 import { downloadReport } from '../../lib/reportDetect'
 import { buildMacdReportHtml, buildMacdReportMarkdown } from '../../lib/macdReport'
+import {
+  TD_BUY,
+  TD_SELL,
+  buildTdSummaryText,
+  tdMarkLines,
+  tdMarkPointData,
+  tdPointDetail,
+  type TdEvent,
+  type TdResult,
+  type TdSeriesPoint,
+} from '../../lib/tdOverlay'
+
+export type { TdEvent, TdResult, TdSeriesPoint } from '../../lib/tdOverlay'
 
 // ECharts 动态导入，不抬高 /chat 首包
 const ReactECharts = dynamic(() => import('echarts-for-react'), {
@@ -219,6 +232,8 @@ interface ChartResponse {
   source?: string
   bars?: ChartBar[]
   macd?: { dif: number[]; dea: number[]; hist: number[] }
+  td?: TdResult
+  td_summary?: TdResult
   markers?: {
     p1?: { t: string; price: number | null; dif: number | null }
     p2?: { t: string; price: number | null; dif: number | null }
@@ -278,6 +293,8 @@ export interface BundlePeriod {
   markers?: ChartResponse['markers']
   levels?: ChartResponse['levels']
   signals?: MacdSignal[]
+  td?: TdResult
+  td_summary?: TdResult
   error?: string
   message?: string
 }
@@ -291,6 +308,7 @@ export interface ChartBundle {
   signals?: MacdSignal[]
   periods?: Record<string, BundlePeriod>
   extra_period?: string | null
+  td_rule_version?: string
   available_periods?: AvailablePeriod[]
 }
 
@@ -494,6 +512,88 @@ function signalMarkPointData(aligned: AlignedSignal[], maxCount: number): any[] 
   })
 }
 
+// ── 4a. 九转（TD 序列）图层 · 纯函数在 lib/tdOverlay.ts ─────────────
+function TdSummaryRow({
+  td,
+  period,
+  show,
+}: {
+  td?: TdResult | null
+  period: string
+  show: boolean
+}) {
+  const text = show ? buildTdSummaryText(td, periodLabel) : null
+  if (!text || !td) return null
+  return (
+    <div
+      data-testid="macd-td-summary"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        flexWrap: 'wrap',
+        border: `1px solid ${td.invalidated ? '#E6C0BA' : '#CFE0EA'}`,
+        background: td.invalidated ? '#FBEDEA' : '#F1F7FA',
+        borderRadius: 10,
+        padding: '7px 10px',
+        fontSize: 11.5,
+        color: HUNTER.INK_S,
+        lineHeight: 1.55,
+      }}
+    >
+      <span style={{ fontWeight: 700, color: td.direction === 'sell' ? TD_SELL : TD_BUY }}>◉ {text}</span>
+      <span style={{ color: HUNTER.INK_F }}>规则 {td.rule_version}</span>
+    </div>
+  )
+}
+
+/** 图层开关：显示九转（默认开）、详细计数（默认关）。 */
+function TdLayerToggles({
+  showTd,
+  detail,
+  onToggleTd,
+  onToggleDetail,
+}: {
+  showTd: boolean
+  detail: boolean
+  onToggleTd: (v: boolean) => void
+  onToggleDetail: (v: boolean) => void
+}) {
+  const labelStyle: React.CSSProperties = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    fontSize: 11,
+    color: HUNTER.INK_S,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    userSelect: 'none',
+  }
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+      <label style={labelStyle} data-testid="macd-td-toggle">
+        <input
+          type="checkbox"
+          checked={showTd}
+          onChange={(e) => onToggleTd(e.target.checked)}
+          style={{ width: 13, height: 13, accentColor: TD_BUY }}
+        />
+        显示九转
+      </label>
+      <label style={{ ...labelStyle, opacity: showTd ? 1 : 0.45 }} data-testid="macd-td-detail-toggle">
+        <input
+          type="checkbox"
+          checked={showTd && detail}
+          disabled={!showTd}
+          onChange={(e) => onToggleDetail(e.target.checked)}
+          style={{ width: 13, height: 13, accentColor: TD_BUY }}
+        />
+        详细计数
+      </label>
+    </div>
+  )
+}
+
 // ── 1. 结论条 ──────────────────────────────────────────────────────
 function SignalHeader({ hints, scanTime, source }: { hints: RenderHints; scanTime?: string; source?: string }) {
   const light = LIGHT_STYLE[hints.signal_light] || LIGHT_STYLE.YELLOW
@@ -631,12 +731,18 @@ function periodAxisFormatter(period?: string): (v: string) => string {
   return (v: string) => (v.length > 10 ? v.slice(5, 10) : v.slice(5))
 }
 
-function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selectedPeriod?: string): any {
+function buildKlineOption(
+  data: ChartResponse,
+  signals: MacdSignal[] = [],
+  selectedPeriod?: string,
+  tdOptions?: { show: boolean; detail: boolean },
+): any {
   const bars = data.bars || []
   const times = bars.map((b) => b.t)
   const closes = bars.map((b) => b.c)
   const macd = data.macd || { dif: [], dea: [], hist: [] }
   const timeSet = new Set(times)
+  const barIndexByTime = new Map(times.map((t, i) => [t, i]))
 
   const candle = bars.map((b) => [b.o, b.c, b.l, b.h])
   const volBars = bars.map((b) => ({
@@ -696,12 +802,30 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
   const chosenAligned = selectMarkerSignals(aligned)
   const markPointData = signalMarkPointData(chosenAligned, 8)
 
-  // 悬浮详情：P1/P2 点位、周期、状态与 DIF 只在这里出现
+  // 九转图层：默认只画 9 / 13；详细计数需手动打开。
+  // 关闭「显示九转」时，图层、TDST、风险线、摘要行一起消失。
+  const showTd = tdOptions?.show !== false
+  const td = data.td
+  const macdBarIndexes = new Set(chosenAligned.map((a) => a.barIndex))
+  const tdPoints = showTd
+    ? tdMarkPointData(td, bars, periodLabel, !!tdOptions?.detail, macdBarIndexes)
+    : []
+  if (showTd) markLines.push(...tdMarkLines(td, (v) => fmt(v)))
+  const allMarkPointData = [...markPointData, ...tdPoints]
+
+  // 悬浮详情：P1/P2 点位、周期、状态与 DIF 只在这里出现；九转计数同样只在悬浮里解释。
   const signalsByIndex = new Map<number, MacdSignal[]>()
   for (const a of aligned) {
     const arr = signalsByIndex.get(a.barIndex) || []
     arr.push(a.sig)
     signalsByIndex.set(a.barIndex, arr)
+  }
+  const tdByIndex = new Map<number, TdSeriesPoint>()
+  if (showTd && Array.isArray(td?.series)) {
+    for (const s of td!.series!) {
+      const idx = barIndexByTime.get(s.t)
+      if (idx !== undefined) tdByIndex.set(idx, s)
+    }
   }
   const tooltipFormatter = (params: any) => {
     const arr = Array.isArray(params) ? params : [params]
@@ -714,6 +838,8 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
     for (const s of signalsByIndex.get(idx) || []) {
       rows.push(signalTooltip(s))
     }
+    const tdp = tdByIndex.get(idx)
+    if (tdp) rows.push(tdPointDetail(periodLabel, selectedPeriod || data.period || '', tdp))
     return rows.join('<br/>')
   }
 
@@ -732,7 +858,8 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#5B5248', fontSize: 10 } },
     grid: [
-      { left: 46, right: 64, top: 10, height: '50%' },
+      // top 留 24px：卖出九转的圆形数字要画在 K 线上方，不能贴到画布边缘。
+      { left: 46, right: 64, top: 24, height: '47%' },
       { left: 46, right: 64, top: '63%', height: '16%' },
       { left: 46, right: 64, top: '83%', height: '12%' },
     ],
@@ -765,9 +892,9 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
         clip: false,
         itemStyle: { color: HUNTER.UP, color0: HUNTER.DN, borderColor: HUNTER.UP, borderColor0: HUNTER.DN },
         markLine: { symbol: ['none', 'none'], silent: true, data: markLines },
-        markPoint: markPointData.length
+        markPoint: allMarkPointData.length
           ? {
-              data: markPointData,
+              data: allMarkPointData,
               tooltip: {
                 formatter: (p: any) => String(p?.data?.sigDetail || ''),
               },
@@ -786,14 +913,51 @@ function buildKlineOption(data: ChartResponse, signals: MacdSignal[] = [], selec
 }
 
 // ── 4b. 信号带（主图上方，点胶囊切周期） ────────────────────────────
+export interface TdCapsule {
+  period: string
+  label: string
+  direction: 'buy' | 'sell'
+  invalidated: boolean
+  title: string
+}
+
+/** 由多周期包的 td_summary 生成九转胶囊：日线 TD买9 · 12-04 / 日线 TD买13 / 周线 TD卖9。 */
+function buildTdCapsules(periods?: Record<string, BundlePeriod>): TdCapsule[] {
+  if (!periods) return []
+  const out: TdCapsule[] = []
+  for (const [p, entry] of Object.entries(periods)) {
+    const td = entry?.td_summary
+    if (!td || td.status !== 'ok' || !td.setup_completed) continue
+    const direction: 'buy' | 'sell' = td.direction === 'sell' ? 'sell' : 'buy'
+    const side = direction === 'sell' ? '卖' : '买'
+    let label = `${periodLabel(p)} TD${side}9`
+    if (td.countdown_completed) label = `${periodLabel(p)} TD${side}13`
+    else if (td.setup_completed_at) label += ` · ${monthDay(td.setup_completed_at)}`
+    if (td.invalidated) label += ' · 失效'
+    out.push({
+      period: p,
+      label,
+      direction,
+      invalidated: td.invalidated,
+      title: buildTdSummaryText(td, periodLabel) || label,
+    })
+  }
+  out.sort((a, b) => (PERIOD_RANK[b.period] || 0) - (PERIOD_RANK[a.period] || 0))
+  return out
+}
+
 function SignalBand({
   signals,
+  tdCapsules,
+  showTd,
   selectedPeriod,
   onSelect,
   loading,
   error,
 }: {
   signals: MacdSignal[]
+  tdCapsules: TdCapsule[]
+  showTd: boolean
   selectedPeriod: string
   onSelect: (p: string) => void
   loading?: boolean
@@ -816,7 +980,8 @@ function SignalBand({
     return [...byPeriod.values()].sort((a, b) => (PERIOD_RANK[b.period] || 0) - (PERIOD_RANK[a.period] || 0))
   }, [signals])
 
-  if (!latest.length) {
+  const visibleTd = showTd ? tdCapsules : []
+  if (!latest.length && !visibleTd.length) {
     const msg = loading ? '信号加载中…' : error ? `信号暂未返回：${error}` : '当前无确认背离，继续观察'
     return <div style={{ fontSize: 11.5, color: HUNTER.INK_F, padding: '6px 2px' }}>{msg}</div>
   }
@@ -853,6 +1018,45 @@ function SignalBand({
             >
               {s.tag} · {monthDay(s.t)}
               {confirmed ? '' : ' · 孕育'}
+            </button>
+          )
+        })}
+        {visibleTd.length > 0 && (
+          <span
+            aria-hidden
+            style={{ flex: '0 0 auto', alignSelf: 'center', color: HUNTER.INK_F, fontSize: 10.5, padding: '0 2px' }}
+          >
+            {latest.length ? '｜九转' : '九转'}
+          </span>
+        )}
+        {visibleTd.map((c) => {
+          const color = c.direction === 'sell' ? TD_SELL : TD_BUY
+          const bg = c.direction === 'sell' ? '#F3EFF8' : '#EEF4F8'
+          const selected = c.period === selectedPeriod
+          return (
+            <button
+              key={`td-${c.period}`}
+              type="button"
+              data-testid={`macd-td-capsule-${c.period}`}
+              onClick={() => onSelect(c.period)}
+              title={c.title}
+              style={{
+                flex: '0 0 auto',
+                padding: '5px 11px',
+                borderRadius: 999,
+                fontSize: 11.5,
+                fontWeight: 600,
+                fontFamily: 'inherit',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                border: selected ? `2px solid ${color}` : `1px dashed ${color}`,
+                background: bg,
+                color,
+                opacity: c.invalidated ? 0.62 : 1,
+                boxShadow: selected ? `0 0 0 2px ${color}22` : 'none',
+              }}
+            >
+              {c.label}
             </button>
           )
         })}
@@ -920,6 +1124,14 @@ function MiniChartCard({ period, entry }: { period: string; entry?: BundlePeriod
   const statusText = latest
     ? `${latest.kind === 'top' ? '顶' : '底'}背离${latest.state === 'confirmed' ? '确认' : '孕育'}`
     : '暂无确认背离'
+  // 小图不叠加九转图层，只在标题旁留一个很小的 TD 9 / TD 13 标记。
+  const td = entry?.td_summary
+  const tdTag =
+    td && td.status === 'ok' && td.setup_completed
+      ? td.countdown_completed
+        ? ' · TD13'
+        : ' · TD9'
+      : ''
 
   const cardStyle: React.CSSProperties = {
     minWidth: 0,
@@ -946,6 +1158,7 @@ function MiniChartCard({ period, entry }: { period: string; entry?: BundlePeriod
     <div className="macd-mini-card" style={cardStyle}>
       <div style={{ fontSize: 10.5, fontWeight: 600, color: HUNTER.INK_S, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {label} · {statusText}
+        {tdTag}
       </div>
       <ReactECharts option={option} style={{ height: 108, width: '100%' }} notMerge lazyUpdate opts={{ renderer: 'canvas' }} />
     </div>
@@ -1332,12 +1545,20 @@ function KlineMacdChart({
   bundle,
   bundleLoading,
   bundleError,
+  showTd,
+  showTdDetail,
+  onToggleTd,
+  onToggleDetail,
 }: {
   code: string
   period: string
   bundle: ChartBundle | null
   bundleLoading: boolean
   bundleError: string
+  showTd: boolean
+  showTdDetail: boolean
+  onToggleTd: (v: boolean) => void
+  onToggleDetail: (v: boolean) => void
 }) {
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<ChartResponse | null>(null)
@@ -1406,8 +1627,11 @@ function KlineMacdChart({
 
   const signals = useMemo(() => bundle?.signals || [], [bundle])
   const option = useMemo(
-    () => (chartValid ? buildKlineOption(data as ChartResponse, signals, period) : null),
-    [data, chartValid, signals, period],
+    () =>
+      chartValid
+        ? buildKlineOption(data as ChartResponse, signals, period, { show: showTd, detail: showTdDetail })
+        : null,
+    [data, chartValid, signals, period, showTd, showTdDetail],
   )
   const titleLabel = periodLabel(period)
   // 有 K 线但样本不足 35 根：明确告诉用户「暂不判定」，不让空图看起来像「没有背离」
@@ -1415,12 +1639,36 @@ function KlineMacdChart({
 
   return (
     <div>
-      <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginBottom: 4 }}>
-        图 2 · {data?.name || bundle?.name || ''} · {titleLabel} K线 + MACD
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexWrap: 'wrap',
+          marginBottom: 4,
+        }}
+      >
+        <div style={{ fontSize: 11.5, color: HUNTER.INK_F }}>
+          图 2 · {data?.name || bundle?.name || ''} · {titleLabel} K线 + MACD
+        </div>
+        <TdLayerToggles
+          showTd={showTd}
+          detail={showTdDetail}
+          onToggleTd={onToggleTd}
+          onToggleDetail={onToggleDetail}
+        />
       </div>
       <div style={{ fontSize: 10.5, color: HUNTER.INK_F, marginBottom: 6, lineHeight: 1.6 }}>
         <span style={{ color: HUNTER.UP }}>红标「顶」=顶背离（风险）</span> ·{' '}
         <span style={{ color: HUNTER.DN }}>绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认
+        {showTd && (
+          <>
+            {' · '}
+            <span style={{ color: TD_BUY }}>蓝圈=买入九转</span> ·{' '}
+            <span style={{ color: TD_SELL }}>紫圈=卖出九转</span> · 9/13 为关键节点
+          </>
+        )}
       </div>
       {signalNote && !loading && (
         <div
@@ -1705,6 +1953,9 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
   const [selectedCode, setSelectedCode] = useState(hints?.focus_code || items[0]?.code || '000001.SH')
   const [selectedPeriod, setSelectedPeriod] = useState('1d')
   const [showDiag, setShowDiag] = useState(false)
+  /** 九转图层：默认显示 9/13；详细计数默认关闭，避免满屏数字。 */
+  const [showTd, setShowTd] = useState(true)
+  const [showTdDetail, setShowTdDetail] = useState(false)
   /** 周期栏（本机浏览器保存）与自定义面板 / 多周期小图开关 */
   const [periodBar, setPeriodBar] = useState<string[]>(() => loadPeriodBar())
   const [customOpen, setCustomOpen] = useState(false)
@@ -1748,6 +1999,8 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
 
   const selectedItem = useMemo(() => items.find((it) => it.code === selectedCode) || items[0], [items, selectedCode])
   const invalidation = hints?.invalidation
+  const tdCapsules = useMemo(() => buildTdCapsules(bundle?.periods), [bundle])
+  const selectedTd = bundle?.periods?.[selectedPeriod]?.td_summary || null
 
   const handleSavePeriodBar = (list: string[]) => {
     setPeriodBar(list)
@@ -1858,6 +2111,7 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SignalHeader hints={hints} scanTime={data.scan_time} />
+        <TdSummaryRow td={selectedTd} period={selectedPeriod} show={showTd} />
         <MetricRow metrics={hints.metrics} />
         <DivergenceMatrix
           items={items}
@@ -1870,6 +2124,8 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
         />
         <SignalBand
           signals={bundle?.signals || []}
+          tdCapsules={tdCapsules}
+          showTd={showTd}
           selectedPeriod={selectedPeriod}
           onSelect={setSelectedPeriod}
           loading={bundleLoading}
@@ -1897,6 +2153,10 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
           bundle={bundle}
           bundleLoading={bundleLoading}
           bundleError={bundleError}
+          showTd={showTd}
+          showTdDetail={showTdDetail}
+          onToggleTd={setShowTd}
+          onToggleDetail={setShowTdDetail}
         />
         <MiniPeriodCharts
           bundle={bundle}
