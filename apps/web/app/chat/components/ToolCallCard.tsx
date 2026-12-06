@@ -89,12 +89,26 @@ interface Props {
   turnText?: string
   part: MessagePartTool
   onOpenArtifact?: (part: MessagePartTool) => void
+  /** 这条消息 id · MACD 卡片发布公开链接时后端用它校验归属 */
+  messageId?: string
+  /** 打开右侧完整报告面板（HTML + 可选 markdown 原文） */
+  onOpenReport?: (
+    text: string,
+    sourceMessageId: string,
+    artifactType?: 'markdown' | 'html',
+    overrideTitle?: string,
+    markdownContent?: string,
+  ) => void
 }
 
 /** 自选股整合 6 tool · 完成时渲染富卡片 · 否则走 fallback 通用卡
  *  opencode 会给 MCP tool 加 server 前缀（portfolio_update_risk_profile 等），
  *  这里剥离前缀取本名匹配。 */
-function tryRenderRichCard(part: MessagePartTool, turnText?: string): React.ReactNode | null {
+function tryRenderRichCard(
+  part: MessagePartTool,
+  turnText?: string,
+  extras?: { messageId?: string; onOpenReport?: Props['onOpenReport'] },
+): React.ReactNode | null {
   const name = normalizeToolName(part.tool)
   if (!RICH_CARD_TOOLS.has(name)) return null
   if (part.state?.status !== 'completed') return null
@@ -109,8 +123,16 @@ function tryRenderRichCard(part: MessagePartTool, turnText?: string): React.Reac
       case 'portfolio_stress':   return <PortfolioStressCard data={data} />
       case 'update_risk_profile':return <RiskProfileCard data={data} />
       case 'stock_deep_analysis':return <UziDeepAnalysisCard data={data} turnText={turnText} />
-      case 'index_macd_divergence_scan': return <IndexMacdDivergenceCard data={data} />
-      case 'broker_market_scan_index_macd_divergence': return <IndexMacdDivergenceCard data={data} />
+      case 'index_macd_divergence_scan':
+      case 'broker_market_scan_index_macd_divergence':
+        return (
+          <IndexMacdDivergenceCard
+            data={data}
+            messageId={extras?.messageId}
+            turnText={turnText}
+            onOpenReport={extras?.onOpenReport}
+          />
+        )
     }
   } catch (e) {
     console.error('[ToolCallCard] rich card render failed:', part.tool, e)
@@ -148,7 +170,7 @@ class RichCardErrorBoundary extends React.Component<
   }
 }
 
-export default function ToolCallCard({ part, onOpenArtifact, turnText }: Props) {
+export default function ToolCallCard({ part, onOpenArtifact, turnText, messageId, onOpenReport }: Props) {
   // 遵守 React Hooks 规则：useState 必须在任何条件 return 之前调用
   const [open, setOpen] = useState(false)
   const state = part.state
@@ -308,7 +330,7 @@ export default function ToolCallCard({ part, onOpenArtifact, turnText }: Props) 
   )
 
   // 富卡片优先 · 7 tool 之一且完成时直接渲染（由 ErrorBoundary 兜底保护）
-  const rich = tryRenderRichCard(part, turnText)
+  const rich = tryRenderRichCard(part, turnText, { messageId, onOpenReport })
   if (rich) {
     return (
       <RichCardErrorBoundary fallback={fallbackCard} toolName={part.tool}>

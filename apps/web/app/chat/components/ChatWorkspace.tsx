@@ -52,8 +52,15 @@ interface Props {
   onPickSuggestion?: (text: string) => void
   /** 空态 quick-card 点击 · 同 sidebar onPickSkill(含辩论 depth 选择) */
   onPickSkill?: (tpl: string, key?: string) => void
-  /** 打开 assistant 报告 · 传给 page · page 联动收 Sidebar + 打开 ArtifactPanel */
-  onOpenReport?: (text: string, sourceMessageId: string, artifactType?: 'markdown' | 'html', overrideTitle?: string) => void
+  /** 打开 assistant 报告 · 传给 page · page 联动收 Sidebar + 打开 ArtifactPanel
+   *  第 5 个参数 markdownContent：HTML 报告对应的 markdown 原文（供面板「Download as MD」） */
+  onOpenReport?: (
+    text: string,
+    sourceMessageId: string,
+    artifactType?: 'markdown' | 'html',
+    overrideTitle?: string,
+    markdownContent?: string,
+  ) => void
   /** 用户上次点的 SKILL key · 用于识别下条 send 走什么路径(如 'debate') */
   pendingSkillKey?: string | null
   /** SKILL 消费后通知 page 清 pending · 避免下条普通消息被误判 */

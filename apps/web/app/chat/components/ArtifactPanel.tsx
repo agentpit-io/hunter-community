@@ -26,6 +26,8 @@ export interface ReportContent {
   // Sprint E · HTML 富可视化 artifact 支持
   artifactType?: 'markdown' | 'html'          // 默认 'markdown'
   htmlContent?: string                        // artifactType='html' 时必填 · 完整 HTML 文档
+  /** HTML artifact 的 markdown 原文 · 有值时菜单出现「Download as MD」 */
+  markdown?: string
 }
 
 interface Props {
@@ -171,6 +173,18 @@ export default function ArtifactPanel({ part, report, onClose }: Props) {
           model: report.model,
         })
       }
+    }
+    setCopyMenuOpen(false)
+  }
+
+  const handleDownloadMarkdown = () => {
+    if (isReport && report?.markdown) {
+      downloadReport(report.markdown, {
+        sessionTitle: artifactTitle,
+        sessionId: report.sessionId,
+        agent: report.agent,
+        model: report.model,
+      })
     }
     setCopyMenuOpen(false)
   }
@@ -331,6 +345,9 @@ export default function ArtifactPanel({ part, report, onClose }: Props) {
                 >
                   <MenuItem icon={<Copy size={13} />} label={isHtml ? 'Copy HTML source' : 'Copy markdown'} onClick={handleCopy} />
                   <MenuItem icon={<Download size={13} />} label={isHtml ? 'Download as HTML' : 'Download as MD'} onClick={handleDownload} />
+                  {isHtml && report?.markdown && (
+                    <MenuItem icon={<Download size={13} />} label="Download as MD" onClick={handleDownloadMarkdown} />
+                  )}
                   <MenuItem icon={<Printer size={13} />} label="Print as PDF" onClick={handlePrint} />
                   {canPublish && (
                     <>

@@ -28,8 +28,14 @@ interface Props {
   onPickSuggestion?: (text: string) => void
   /** 是否正在生成中 · true 时不显示 FollowUpSuggestions (等结束才显示) */
   busy?: boolean
-  /** 打开 assistant 消息的最终报告预览 · 传入完整 text */
-  onOpenReport?: (text: string, sourceMessageId: string, artifactType?: 'markdown' | 'html', overrideTitle?: string) => void
+  /** 打开 assistant 消息的最终报告预览 · 传入完整 text · markdownContent 给 HTML 报告的「Download as MD」 */
+  onOpenReport?: (
+    text: string,
+    sourceMessageId: string,
+    artifactType?: 'markdown' | 'html',
+    overrideTitle?: string,
+    markdownContent?: string,
+  ) => void
   /** 消息流底部额外内容 · 供多专家辩论等特殊 UI 插入进度卡 */
   extraBottom?: React.ReactNode
   /** 空态 quick-card 点击 · 与 sidebar 能力卡走同一 handler */
@@ -788,6 +794,12 @@ export default function MessageList({ messages, onOpenArtifact, onPickSuggestion
             .map((p) => (p as MessagePartText).text || '')
             .join(String.fromCharCode(10))
 
+          // part → 所属 assistant 消息 id · 发布 artifact 需要真实 message id
+          const partOwner = new Map<MessagePart, string>()
+          for (const m of turn.msgs) {
+            for (const p of m.parts || []) partOwner.set(p, m.id)
+          }
+
           // artifact 可能挂在这一轮的任意一条上,逐条找
           const artMsgId = turn.msgs.map((m) => m.id).find((id) => htmlArtifacts?.[id])
 
@@ -802,7 +814,18 @@ export default function MessageList({ messages, onOpenArtifact, onPickSuggestion
                     ? <PlanningBlock key={i} text={part.text} />
                     : <MdText key={i} text={part.text} onPreviewDocSource={onPreviewDocSource} />
                 }
-                if (isTool(part)) return <ToolCallCard key={i} part={part} onOpenArtifact={onOpenArtifact} turnText={turnText} />
+                if (isTool(part)) {
+                  return (
+                    <ToolCallCard
+                      key={i}
+                      part={part}
+                      onOpenArtifact={onOpenArtifact}
+                      turnText={turnText}
+                      messageId={partOwner.get(part) || anchor.id}
+                      onOpenReport={onOpenReport}
+                    />
+                  )
+                }
                 return null
               })}
 

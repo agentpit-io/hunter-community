@@ -12,8 +12,11 @@
  */
 import React, { useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react'
+import { ChevronDown, ChevronUp, AlertTriangle, Download } from 'lucide-react'
 import { HUNTER } from '../../../lib/hunter-theme'
+import ReportPreviewButton from '../ReportPreviewButton'
+import { downloadReport } from '../../lib/reportDetect'
+import { buildMacdReportHtml, buildMacdReportMarkdown } from '../../lib/macdReport'
 
 // ECharts 动态导入，不抬高 /chat 首包
 const ReactECharts = dynamic(() => import('echarts-for-react'), {
@@ -768,16 +771,80 @@ function GearChain({
 }
 
 // ── 主卡片 ─────────────────────────────────────────────────────────
-export default function IndexMacdDivergenceCard({ data }: { data: IndexMacdScanResult }) {
+interface IndexMacdCardProps {
+  data: IndexMacdScanResult
+  /** 这条 assistant 消息 id · 发布公开链接时后端用它校验归属 */
+  messageId?: string
+  /** 这一轮模型的正文 · 报告「模型结论」段直接引用 */
+  turnText?: string
+  /** 打开右侧 ArtifactPanel · 第 5 个参数是给面板「Download as MD」用的 markdown */
+  onOpenReport?: (
+    text: string,
+    sourceMessageId: string,
+    artifactType?: 'markdown' | 'html',
+    overrideTitle?: string,
+    markdownContent?: string,
+  ) => void
+}
+
+export default function IndexMacdDivergenceCard({ data, messageId, turnText, onOpenReport }: IndexMacdCardProps) {
   const hints = data?.render_hints
   const items = useMemo(() => (Array.isArray(data?.indices) ? data.indices : []), [data])
   const [selectedCode, setSelectedCode] = useState(hints?.focus_code || items[0]?.code || '000001.SH')
   const [selectedPeriod, setSelectedPeriod] = useState(hints?.focus_period || '60m')
   const [showDiag, setShowDiag] = useState(false)
+  /** 生成完整报告时的按钮 loading · 取图失败不阻断（HTML 走灰块占位） */
+  const [reportLoading, setReportLoading] = useState(false)
+  const [reportError, setReportError] = useState('')
+  const [reportNotice, setReportNotice] = useState('')
 
   const selectedItem = useMemo(() => items.find((it) => it.code === selectedCode) || items[0], [items, selectedCode])
   const periods = hints?.chart_periods?.length ? hints.chart_periods : [...PERIOD_ORDER]
   const invalidation = hints?.invalidation
+
+  /**
+   * 生成完整报告（HTML）+ markdown 交给右侧面板。
+   * 图表取数失败不阻断：buildMacdReportHtml 会画「图表数据暂未返回」灰块。
+   * 聚焦指数用 render_hints.focus_code / focus_period（与卡片当前点选无关）。
+   */
+  const openFullReport = async () => {
+    if (reportLoading) return
+    setReportError('')
+    setReportNotice('')
+    setReportLoading(true)
+    try {
+      const focusCode = hints?.focus_code || items[0]?.code || ''
+      const focusPeriod = hints?.focus_period || '60m'
+      let chart: ChartResponse | null = null
+      if (focusCode) {
+        try {
+          chart = await loadChart(focusCode, focusPeriod)
+        } catch {
+          chart = null // 不阻断 · HTML 用占位
+        }
+      }
+      const md = buildMacdReportMarkdown(data, turnText)
+      const html = buildMacdReportHtml(data, chart, turnText)
+      if (!onOpenReport) throw new Error('当前页面未提供报告面板')
+      onOpenReport(html, messageId || '', 'html', `大盘背离诊断 · ${data.scan_time || ''}`, md)
+    } catch (e: any) {
+      setReportError(`完整报告生成失败：${e?.message || '未知错误'}，请重试或先下载 Markdown`)
+    } finally {
+      setReportLoading(false)
+    }
+  }
+
+  const handleDownloadMd = () => {
+    setReportError('')
+    try {
+      const md = buildMacdReportMarkdown(data, turnText)
+      downloadReport(md, { sessionTitle: '大盘背离诊断' })
+      setReportNotice('Markdown 已开始下载')
+      setTimeout(() => setReportNotice(''), 3000)
+    } catch {
+      setReportError('Markdown 生成失败，请重试')
+    }
+  }
 
   if (!data?.ok || !hints) {
     return (
@@ -847,6 +914,71 @@ export default function IndexMacdDivergenceCard({ data }: { data: IndexMacdScanR
               <ResonanceRadar item={selectedItem} />
               <GearChain item={selectedItem} selectedPeriod={selectedPeriod} onSelectPeriod={setSelectedPeriod} />
             </div>
+          )}
+        </div>
+
+        {/* 完整报告入口 · 与截图红框一致：预览 / 下载 Markdown（PDF、公开链接在右侧面板内） */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {reportLoading ? (
+            <button
+              type="button"
+              disabled
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '11px 16px',
+                background: 'linear-gradient(90deg, #f8f5ec 0%, #f0ede2 100%)',
+                border: `1px solid ${HUNTER.LINE}`,
+                borderLeft: `4px solid ${HUNTER.LINE}`,
+                borderRadius: 10,
+                color: HUNTER.INK_S,
+                fontSize: 13,
+                fontWeight: 600,
+                marginTop: 16,
+                marginBottom: 4,
+                width: '100%',
+                maxWidth: 560,
+                fontFamily: 'inherit',
+                cursor: 'wait',
+                opacity: 0.75,
+              }}
+            >
+              <AlertTriangle size={15} />
+              <span style={{ flex: 1, textAlign: 'left' }}>⏳ 正在生成完整报告（含 K线 / 雷达 / 齿轮链）…</span>
+            </button>
+          ) : (
+            <ReportPreviewButton artifactType="html" onOpen={openFullReport} />
+          )}
+
+          <button
+            type="button"
+            onClick={handleDownloadMd}
+            style={{
+              alignSelf: 'flex-start',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '7px 14px',
+              background: '#fff',
+              border: `1px solid ${HUNTER.LINE}`,
+              borderRadius: 9,
+              color: HUNTER.INK_S,
+              fontSize: 12.5,
+              fontWeight: 600,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+            }}
+          >
+            <Download size={13} />
+            下载 Markdown
+          </button>
+
+          {reportError && (
+            <div style={{ fontSize: 11.5, color: HUNTER.UP, lineHeight: 1.6 }}>{reportError}</div>
+          )}
+          {reportNotice && (
+            <div style={{ fontSize: 11.5, color: HUNTER.SUCCESS, lineHeight: 1.6 }}>{reportNotice}</div>
           )}
         </div>
 

@@ -251,11 +251,14 @@ function ChatPageInner() {
     sourceMessageId: string,
     artifactType?: 'markdown' | 'html',
     overrideTitle?: string,
+    markdownContent?: string,
   ) => {
     setReportContent({
       // 若 html · text 存 htmlContent(简单复用) · 兼容 debate 的 markdown 走原字段
       text: artifactType === 'html' ? '' : text,
       htmlContent: artifactType === 'html' ? text : undefined,
+      // HTML 报告同时带上 markdown 原文 · 面板里可直接 Download as MD
+      markdown: markdownContent,
       artifactType: artifactType || 'markdown',
       sessionId: sessionId || '',
       sessionTitle: overrideTitle || sessionTitle,
