@@ -1636,6 +1636,12 @@ function KlineMacdChart({
   const titleLabel = periodLabel(period)
   // 有 K 线但样本不足 35 根：明确告诉用户「暂不判定」，不让空图看起来像「没有背离」
   const signalNote = bundle?.periods?.[period]?.signal_note || data?.signal_note || ''
+  // 给 DOM 留一个可靠的图层计数：ECharts 的 React fiber 在 notMerge/lazyUpdate 下
+  // 可能还是旧 option，测试与排查都别看 fiber，直接看这两个数。
+  const tdData = (data as ChartResponse | null)?.td
+  const tdMarkerCount =
+    showTd && chartValid ? tdMarkPointData(tdData, bars, periodLabel, showTdDetail, new Set()).length : 0
+  const tdLineCount = showTd && chartValid ? tdMarkLines(tdData, (v) => fmt(v)).length : 0
 
   return (
     <div>
@@ -1703,7 +1709,14 @@ function KlineMacdChart({
       )}
 
       {!loading && chartValid && option && (
-        <div style={{ width: '100%', overflow: 'hidden' }}>
+        <div
+          data-testid="macd-kline-wrap"
+          data-td-visible={showTd ? '1' : '0'}
+          data-td-detail={showTdDetail ? '1' : '0'}
+          data-td-markers={tdMarkerCount}
+          data-td-lines={tdLineCount}
+          style={{ width: '100%', overflow: 'hidden' }}
+        >
           <ReactECharts option={option} style={{ height: 320, width: '100%' }} notMerge lazyUpdate opts={{ renderer: 'canvas' }} />
           <div style={{ fontSize: 10.5, color: HUNTER.INK_F, lineHeight: 1.6 }}>
             蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；图内只标当前周期，顶/底两个字来自后端背离判定，悬浮看周期、状态、点位与 DIF。
