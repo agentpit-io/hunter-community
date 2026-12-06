@@ -405,7 +405,7 @@ function tdReportMarkLines(td: TdResult | undefined): any[] {
       lineStyle: { type: 'dashed', color, width: 1.1, opacity: td.invalidated ? 0.4 : 0.9 },
       label: {
         formatter: `TDST ${buy ? '支撑' : '阻力'} ${fmt(td.tdst)}${td.invalidated ? '（已失效）' : ''}`,
-        position: 'insideEndTop',
+        position: 'insideStartTop',
         fontSize: 9,
         color,
       },
@@ -417,7 +417,7 @@ function tdReportMarkLines(td: TdResult | undefined): any[] {
       lineStyle: { type: 'dotted', color: TD_RISK, width: 1.3 },
       label: {
         formatter: `风险线 ${fmt(td.risk_level)}`,
-        position: 'insideEndBottom',
+        position: 'insideStartBottom',
         fontSize: 9,
         color: TD_RISK,
       },
