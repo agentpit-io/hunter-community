@@ -214,6 +214,8 @@ interface ChartResponse {
   period_label?: string
   synthetic?: string | null
   bar_count?: number
+  signal_status?: string
+  signal_note?: string | null
   source?: string
   bars?: ChartBar[]
   macd?: { dif: number[]; dea: number[]; hist: number[] }
@@ -1408,6 +1410,8 @@ function KlineMacdChart({
     [data, chartValid, signals, period],
   )
   const titleLabel = periodLabel(period)
+  // 有 K 线但样本不足 35 根：明确告诉用户「暂不判定」，不让空图看起来像「没有背离」
+  const signalNote = bundle?.periods?.[period]?.signal_note || data?.signal_note || ''
 
   return (
     <div>
@@ -1418,6 +1422,21 @@ function KlineMacdChart({
         <span style={{ color: HUNTER.UP }}>红标「顶」=顶背离（风险）</span> ·{' '}
         <span style={{ color: HUNTER.DN }}>绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认
       </div>
+      {signalNote && !loading && (
+        <div
+          style={{
+            fontSize: 10.5,
+            color: HUNTER.INK_S,
+            marginBottom: 6,
+            padding: '5px 8px',
+            background: '#F2F1EE',
+            borderRadius: 8,
+            lineHeight: 1.6,
+          }}
+        >
+          {signalNote}
+        </div>
+      )}
 
       {fallbackNote && !loading && (
         <div style={{ fontSize: 10.5, color: HUNTER.INK_F, marginBottom: 4 }}>{fallbackNote}</div>

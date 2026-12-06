@@ -286,6 +286,8 @@ interface ChartLike {
   period?: string
   period_label?: string
   synthetic?: string | null
+  signal_status?: string
+  signal_note?: string | null
   source?: string
   message?: string
   error?: string
@@ -942,7 +944,8 @@ function klineSection(chart: any, signals: ReportSignal[] = []): string {
   // 图内只标聚焦周期；统计也按同一口径，避免把其它周期的信号算进来
   const own = chart.period ? signals.filter((s) => s.period === chart.period) : signals
   const marked = own.filter((s) => s.state === 'confirmed').length
-  return `<div class="chart-card"><div class="chart-title">${esc(title)}</div>
+  const signalNote = chart.signal_note ? `<div class="chart-note" style="color:#4B423A">${esc(chart.signal_note)}</div>` : ''
+  return `<div class="chart-card"><div class="chart-title">${esc(title)}</div>${signalNote}
 <div class="legend"><span class="lg-up">红标「顶」=顶背离（风险）</span> · <span class="lg-dn">绿标「底」=底背离（机会）</span> · 空心=孕育中 · 实心=已确认${marked ? ` · 本图已标 ${marked} 个确认信号` : ''}</div>
 <div id="kline" class="chart"></div><div class="chart-note">蜡烛（红涨绿跌）+ MA5/10/20 · 中段 DIF/DEA/红绿柱 · 下段成交量；图内只标当前周期，顶/底两个字来自后端背离判定，悬浮查看周期、状态、点位与 DIF。${note}</div></div>`
 }

@@ -1745,6 +1745,12 @@ def build_index_macd_chart(code: str = "000001.SH", period: str = "60m", limit: 
         "period_label": pmeta["label"],
         "synthetic": pmeta.get("synthetic"),
         "bar_count": len(full_bars),
+        "signal_status": period_result.get("status"),
+        "signal_note": (
+            period_result.get("status_label")
+            if period_result.get("status") == "UNAVAILABLE"
+            else None
+        ),
         "source": fetched.get("source") or "—",
         "bars": bars_out,
         "macd": macd_out,
