@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Star } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -10,7 +10,8 @@ import ToolCallCard from './ToolCallCard'
 import FollowUpSuggestions from './FollowUpSuggestions'
 import ReportPreviewButton from './ReportPreviewButton'
 import HomeHero from './HomeHero'
-import { isReportWorthy, getAssistantText } from '../lib/reportDetect'
+import { isReportWorthy, getAssistantText, inferArtifactTitle } from '../lib/reportDetect'
+import type { CollectPayload } from '../lib/researchClient'
 import { HUNTER, HUNTER_LOGO } from '../../lib/hunter-theme'
 import { describeModelError, type ModelErrorView } from '../lib/modelError'
 
@@ -50,6 +51,8 @@ interface Props {
   onPreviewDocSource?: (fileIdOrName: string, pageNo: number) => void
   /** 随消息流自然滚动的顶部横幅（如大盘多周期 MACD 背离哨兵），绝不固定遮挡视口 */
   topBanner?: React.ReactNode
+  /** 收藏这一轮 assistant 研究内容到研究项目（方案 6.1 消息操作条） */
+  onCollect?: (payload: CollectPayload) => void
 }
 
 function stripInjectedDocBlock(rawText: string): string {
@@ -670,7 +673,7 @@ function groupTurns(
   return out
 }
 
-export default function MessageList({ messages, onOpenArtifact, onPickSuggestion, busy, onOpenReport, extraBottom, onPickSkill, heroInput, htmlArtifacts, onReopenHtmlArtifact, onPreviewDocSource, topBanner }: Props) {
+export default function MessageList({ messages, onOpenArtifact, onPickSuggestion, busy, onOpenReport, extraBottom, onPickSkill, heroInput, htmlArtifacts, onReopenHtmlArtifact, onPreviewDocSource, topBanner, onCollect }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   // 用户是否在底部 · 决定是否自动滚
@@ -842,6 +845,62 @@ export default function MessageList({ messages, onOpenArtifact, onPickSuggestion
                   artifactType="html"
                   onOpen={() => onReopenHtmlArtifact(artMsgId)}
                 />
+              )}
+
+              {onCollect && hasText && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: -4, marginBottom: 8 }}>
+                  <button
+                    type="button"
+                    title="收藏到研究项目"
+                    onClick={() => {
+                      const text = getAssistantText(anchor)
+                      const mid = anchor.id || ''
+                      const sid = anchor.sessionID || ''
+                      if (mid.startsWith('kpred_')) {
+                        // 服务端会用 task_id 回源权威报告；不要用摘要标题覆盖它
+                        onCollect({
+                          source_kind: 'kpred',
+                          source: { session_id: sid, message_id: mid, task_id: mid.slice('kpred_'.length) },
+                          snapshot: { content_md: text },
+                        })
+                      } else if (mid.startsWith('debate_')) {
+                        onCollect({
+                          source_kind: 'debate',
+                          source: { session_id: sid, message_id: mid, task_id: mid.slice('debate_'.length) },
+                          snapshot: { content_md: text },
+                        })
+                      } else {
+                        onCollect({
+                          source_kind: 'chat_message',
+                          source: { session_id: sid, message_id: mid },
+                          snapshot: {
+                            title: inferArtifactTitle(text, '对话研究'),
+                            artifact_type: 'markdown',
+                            content_md: text,
+                          },
+                        })
+                      }
+                    }}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 5,
+                      padding: '4px 10px', borderRadius: 999,
+                      border: `1px solid ${HUNTER.LINE}`, background: '#fff',
+                      color: HUNTER.INK_F, fontSize: 11.5, fontWeight: 600,
+                      cursor: 'pointer', fontFamily: 'inherit',
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.color = HUNTER.THEME
+                      e.currentTarget.style.borderColor = HUNTER.THEME
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.color = HUNTER.INK_F
+                      e.currentTarget.style.borderColor = HUNTER.LINE
+                    }}
+                  >
+                    <Star size={12} />
+                    收藏
+                  </button>
+                </div>
               )}
 
               {isLastAssistant && !busy && hasText && onPickSuggestion && anchorIdx >= 0 && (

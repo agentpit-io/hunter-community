@@ -1,5 +1,5 @@
 'use client'
-import { X, Maximize2, Minimize2, Copy, Check, ChevronDown, Eye, Code2, Download, Printer, Globe } from 'lucide-react'
+import { X, Maximize2, Minimize2, Copy, Check, ChevronDown, Eye, Code2, Download, Printer, Globe, Star } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessagePartTool } from '../lib/types'
 import { HUNTER } from '../../lib/hunter-theme'
@@ -7,6 +7,7 @@ import ReportViewer from './ReportViewer'
 import PublishArtifactModal from './PublishArtifactModal'
 import { copyReport, downloadReport, inferArtifactTitle } from '../lib/reportDetect'
 import { getStatus, type ArtifactStatus } from '../lib/artifactClient'
+import type { CollectPayload } from '../lib/researchClient'
 
 /**
  * Artifact 面板 · 两种模式:
@@ -34,6 +35,8 @@ interface Props {
   part: MessagePartTool | null
   report: ReportContent | null
   onClose: () => void
+  /** 收藏当前报告到研究项目（方案 6.1 · Artifact 面板顶部入口） */
+  onCollect?: (payload: CollectPayload) => void
 }
 
 function fmtOutput(output: any): string {
@@ -53,10 +56,11 @@ function fmtOutput(output: any): string {
   }
 }
 
-export default function ArtifactPanel({ part, report, onClose }: Props) {
+export default function ArtifactPanel({ part, report, onClose, onCollect }: Props) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [iframeHeight, setIframeHeight] = useState<number>(800)
+  const [collecting, setCollecting] = useState(false)
   const settledRef = useRef(false)
 
   // 3.5s 后进入沉降态 · 允许精确匹配内容高度 · 消除底部空白
@@ -205,6 +209,87 @@ export default function ArtifactPanel({ part, report, onClose }: Props) {
     setTimeout(() => window.print(), 100)
   }
 
+  /**
+   * 收藏当前 Artifact 到研究项目。
+   *
+   * 图文结合的关键：先尝试用 html-to-image 截 iframe 的 body。iframe 是
+   * `sandbox="allow-scripts"`（没有 allow-same-origin），很可能读不到
+   * contentDocument —— 这时**不阻塞、不造假图**，只收藏文字并把
+   * capture='missing' 交给服务端记录，报告里会如实写「原图缺失」。
+   */
+  const handleCollect = async () => {
+    if (!isReport || !report || !onCollect || collecting) return
+    setCollecting(true)
+    let dataUrl: string | null = null
+    if (isHtml) {
+      try {
+        const doc = iframeRef.current?.contentDocument
+        if (doc?.body) {
+          const { toPng } = await import('html-to-image')
+          dataUrl = await toPng(doc.body, {
+            pixelRatio: 2,
+            backgroundColor: '#ffffff',
+            cacheBust: true,
+          })
+        }
+      } catch (e) {
+        console.warn('[research] 前端截图失败，仅收藏文字', e)
+      }
+    }
+
+    const mid = report.sourceMessageId || ''
+    const sid = report.sessionId || ''
+    let payload: CollectPayload
+    if (mid.startsWith('kpred_')) {
+      payload = {
+        source_kind: 'kpred',
+        source: { session_id: sid, message_id: mid, task_id: mid.slice('kpred_'.length) },
+        // 正文由服务端按 task_id 回源，避免摘要覆盖完整报告
+        snapshot: { title: artifactTitle, capture: dataUrl ? 'client' : 'missing' },
+      }
+    } else if (mid.startsWith('debate_')) {
+      payload = {
+        source_kind: 'debate',
+        source: { session_id: sid, message_id: mid, task_id: mid.slice('debate_'.length) },
+        snapshot: { title: artifactTitle, capture: dataUrl ? 'client' : 'missing' },
+      }
+    } else if (mid && sid) {
+      payload = {
+        source_kind: 'chat_message',
+        source: { session_id: sid, message_id: mid },
+        snapshot: {
+          title: artifactTitle,
+          artifact_type: isHtml ? 'html' : 'markdown',
+          content_md: report.markdown || report.text || '',
+          ...(isHtml ? { content_html: report.htmlContent } : {}),
+          capture: dataUrl ? 'client' : (isHtml ? 'missing' : 'none'),
+        },
+      }
+    } else {
+      payload = {
+        source_kind: 'manual',
+        source: {},
+        snapshot: {
+          title: artifactTitle,
+          artifact_type: isHtml ? 'html' : 'markdown',
+          content_md: report.markdown || report.text || '',
+          ...(isHtml ? { content_html: report.htmlContent } : {}),
+          capture: dataUrl ? 'client' : (isHtml ? 'missing' : 'none'),
+        },
+      }
+    }
+    if (dataUrl) {
+      payload.assets = [{
+        role: 'full_page',
+        data_url: dataUrl,
+        caption: `${artifactTitle} · 整页截图`,
+        meta: { capture: 'client' },
+      }]
+    }
+    onCollect(payload)
+    setCollecting(false)
+  }
+
   const handlePublishClick = () => {
     setCopyMenuOpen(false)
     if (isReport && report?.sourceMessageId) {
@@ -302,6 +387,25 @@ export default function ArtifactPanel({ part, report, onClose }: Props) {
 
         {/* 右 · 操作组 */}
         <div style={{ display: 'flex', gap: 2, alignItems: 'center' }}>
+          {isReport && onCollect && (
+            <button
+              type="button"
+              onClick={handleCollect}
+              disabled={collecting}
+              title="收藏到研究项目"
+              style={{
+                display: 'flex', alignItems: 'center', gap: 4,
+                padding: '5px 10px', marginRight: 4,
+                background: '#ffffff', border: `1px solid ${HUNTER.LINE}`,
+                borderRadius: 6, color: HUNTER.THEME, fontSize: 12,
+                fontWeight: 600, cursor: collecting ? 'default' : 'pointer',
+                fontFamily: 'inherit',
+              }}
+            >
+              <Star size={12} />
+              {collecting ? '截图中…' : '收藏'}
+            </button>
+          )}
           {isReport ? (
             /* Copy dropdown · Claude 风 */
             <div ref={menuRef} style={{ position: 'relative' }}>

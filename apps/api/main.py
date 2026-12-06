@@ -543,6 +543,11 @@ app.include_router(broker_connector_router.internal_router, prefix="/api")
 from app.routers import market as market_router
 app.include_router(market_router.router, prefix="/api")
 
+# 研究项目 · 对话研究收藏 / 自动分拣 / 图文研报 HTML 导出（P0）
+# 鉴权沿用 AuthMiddleware：/api/v1/research/* 不在公开前缀里，未登录 401。
+from app.routers import research_project as research_project_router
+app.include_router(research_project_router.router, prefix="/api")
+
 @app.get("/api/health")
 async def health():
     # hunter_api_key 字段让 docker healthcheck 和运维一眼看出 SaaS 功能可不可用

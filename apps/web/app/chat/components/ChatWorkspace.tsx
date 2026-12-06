@@ -19,6 +19,8 @@ import { useOpencodeSSE } from '../lib/useSSE'
 import { ensureLocalSession } from '../../lib/localSession'
 import { condenseMemory } from '../lib/profileClient'
 import MessageList from './MessageList'
+import CollectToProjectModal from './CollectToProjectModal'
+import type { CollectPayload } from '../lib/researchClient'
 import InputBox from './InputBox'
 import SessionHeader from './SessionHeader'
 import DebateProgressCard, { type DebatePhase } from './DebateProgressCard'
@@ -190,6 +192,8 @@ export default function ChatWorkspace({
   const [stagedTick, setStagedTick] = useState(0)
   const [stagedOpen, setStagedOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** 收藏到研究项目 · 当前待收藏的快照（消息操作条 / kpred / debate） */
+  const [collectPayload, setCollectPayload] = useState<CollectPayload | null>(null)
 
   // 多专家辩论 · 6 阶段进度 · null 表示未在辩论中
   const [debate, setDebate] = useState<{
@@ -1165,6 +1169,7 @@ export default function ChatWorkspace({
         onPickSkill={onPickSkill}
         onOpenReport={onOpenReport}
         onPreviewDocSource={handlePreviewFilePage}
+        onCollect={setCollectPayload}
         busy={busy}
         heroInput={isEmpty ? inputEl : null}
         topBanner={
@@ -1226,6 +1231,13 @@ export default function ChatWorkspace({
             />
           ) : null
         }
+      />
+
+      {/* 收藏到研究项目 · 先推荐、用户确认后写入 */}
+      <CollectToProjectModal
+        open={!!collectPayload}
+        payload={collectPayload}
+        onClose={() => setCollectPayload(null)}
       />
 
       {/* 有消息态 · InputBox 贴底 · 空态 InputBox 已在 MessageList 内联 */}

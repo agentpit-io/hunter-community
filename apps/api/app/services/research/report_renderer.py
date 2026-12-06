@@ -1,0 +1,778 @@
+# -*- coding: utf-8 -*-
+"""研报 HTML 渲染器 · 服务端确定性输出，不调用大模型。
+
+硬约束（方案 8.1、8.2、8.3、9.2）：
+  · 自包含单文件：CSS 内联、图片 Base64 内嵌，双击可离线打开；
+  · 所有用户 / 模型文本先 HTML 转义；只输出白名单标签，绝不拼接原始 HTML；
+  · 缺失数据显示「—」并注明原因，不用 0 或估算值顶替；
+  · 所有数字只能来自 item.facts / content_json，渲染器不计算新事实。
+
+视觉 token 与 apps/web/app/lib/hunter-theme.ts 对齐：
+  #F7F3EC 底 · #FFFDF9 纸 · #B06A32 主色 · #7C4A22 标题
+  #211C18 正文 · #7A6F63 次要 · #D8CDBA 分割线
+"""
+from __future__ import annotations
+
+import html
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+DISCLAIMER = (
+    "本报告由猎鹿人（Hunter）根据用户收藏的对话研究内容自动整理生成，"
+    "仅供研究记录与个人复盘使用，不构成任何投资建议或收益承诺。"
+    "报告中的数据以各条目标注的数据时间为准，可能存在延迟或缺失；据此操作，风险自担。"
+)
+
+_RENDERER_VERSION = "research-html-1.0.0"
+
+# 这些来源原本就带图表；收藏时没有图 = 真缺失。
+# 普通文字对话没有图是正常的，不能把它算成“原图缺失”。
+_ASSET_EXPECTED_KINDS = {"kpred", "debate", "artifact", "upload"}
+
+
+def _expects_assets(item: dict) -> bool:
+    facts = item.get("facts") or {}
+    if facts.get("asset_capture") == "missing":
+        return True
+    return (item.get("source_kind") or "") in _ASSET_EXPECTED_KINDS
+
+_CSS = """
+:root{
+  --bg:#F7F3EC; --paper:#FFFDF9; --brand:#B06A32; --brand-deep:#7C4A22;
+  --ink:#211C18; --ink-2:#4B423A; --muted:#7A6F63; --line:#D8CDBA;
+  --up:#A4332B; --down:#3F6B40;
+}
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",
+              "Noto Sans CJK SC",sans-serif;
+  font-size:10.5pt;line-height:1.75;
+  -webkit-font-smoothing:antialiased;
+}
+.page{width:210mm;min-height:297mm;margin:0 auto 12mm;padding:14mm;
+  background:var(--paper);box-shadow:0 6px 30px rgba(38,31,25,.08);position:relative;}
+h1,h2,h3,h4{font-family:"Songti SC","Source Han Serif SC",Georgia,serif;
+  color:var(--brand-deep);line-height:1.35;margin:0 0 .5em;}
+h1{font-size:18pt;border-bottom:2px solid var(--brand);padding-bottom:6pt;}
+h2{font-size:13pt;margin-top:18pt;}
+h3{font-size:11.5pt;margin-top:14pt;}
+p{margin:0 0 .7em;}
+a{color:var(--brand);text-decoration:none;}
+ul,ol{margin:0 0 .8em 1.4em;padding:0;}
+li{margin:.2em 0;}
+blockquote{margin:.8em 0;padding:.6em .9em;background:#F3EDE3;
+  border-left:3px solid var(--brand);color:var(--ink-2);}
+code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:9pt;}
+pre{background:#F3EDE3;padding:8pt;border-radius:4px;overflow:auto;white-space:pre-wrap;}
+table{border-collapse:collapse;width:100%;margin:.6em 0 1em;font-size:9.5pt;
+  break-inside:avoid;}
+th,td{border:1px solid var(--line);padding:4pt 6pt;text-align:left;vertical-align:top;}
+th{background:#F1E9DD;color:var(--brand-deep);font-weight:600;}
+.cover{display:flex;flex-direction:column;justify-content:space-between;}
+.cover .eyebrow{color:var(--brand);font-size:9pt;letter-spacing:.24em;
+  text-transform:uppercase;font-weight:600;}
+.cover h1{font-size:30pt;border:none;margin:14mm 0 4mm;line-height:1.25;}
+.cover .subtitle{color:var(--muted);font-size:12pt;}
+.cover .meta{margin-top:10mm;color:var(--ink-2);font-size:10pt;}
+.cover .meta div{margin:.25em 0;}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;
+  padding:1pt 8pt;font-size:8.5pt;color:var(--brand-deep);background:#F6EEE7;}
+.toc ol{list-style:none;margin:0;padding:0;}
+.toc li{padding:4pt 0;border-bottom:1px dashed var(--line);}
+.toc .num{display:inline-block;width:5em;color:var(--brand);}
+.section{margin-top:10mm;}
+.kv{width:100%;}
+.stat{display:flex;gap:8pt;flex-wrap:wrap;margin:6pt 0 10pt;}
+.stat div{flex:1 1 28%;background:#F6EEE7;border:1px solid var(--line);
+  border-radius:6px;padding:6pt 8pt;}
+.stat b{display:block;font-size:16pt;color:var(--brand-deep);}
+.stat span{font-size:8.5pt;color:var(--muted);}
+.item{border:1px solid var(--line);border-radius:6px;padding:10pt 12pt;
+  margin:8pt 0;break-inside:avoid;background:#FFFCF6;}
+.item .head{display:flex;justify-content:space-between;gap:8pt;flex-wrap:wrap;}
+.item .title{font-weight:700;color:var(--ink);}
+.item .cite{color:var(--brand);font-weight:700;}
+.item .meta{color:var(--muted);font-size:8.5pt;margin-top:2pt;}
+.item .excerpt{margin-top:6pt;color:var(--ink-2);}
+figure{margin:8pt 0;break-inside:avoid;}
+figure img{max-width:100%;height:auto;display:block;border:1px solid var(--line);
+  border-radius:4px;}
+figcaption{font-size:8.5pt;color:var(--muted);margin-top:3pt;}
+.note{font-size:8.5pt;color:var(--muted);}
+.missing{color:var(--muted);font-style:italic;}
+.conflict{background:#FBF1E4;border:1px solid #E4C9A8;border-radius:6px;
+  padding:8pt 10pt;margin:8pt 0;}
+.conflict h4{margin:0 0 4pt;color:#9B571F;font-family:inherit;font-size:10.5pt;}
+.footer{position:absolute;left:14mm;right:14mm;bottom:8mm;border-top:1px solid var(--line);
+  padding-top:4pt;font-size:8pt;color:var(--muted);display:flex;
+  justify-content:space-between;gap:10pt;}
+.watermark{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  pointer-events:none;z-index:0;opacity:.06;font-size:56pt;color:var(--brand-deep);
+  transform:rotate(-28deg);white-space:nowrap;}
+@page{size:A4;margin:14mm;
+  @bottom-center{content:"第 " counter(page) " 页 / 共 " counter(pages) " 页";
+    font-size:8pt;color:#7A6F63;}}
+@media print{
+  html,body{background:#fff;}
+  .page{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;}
+  .page + .page{break-before:page;}
+  .watermark{position:fixed;}
+  h1,h2,h3,h4{break-after:avoid;}
+  table,figure,.item,.conflict{break-inside:avoid;}
+}
+@media screen and (max-width:820px){
+  .page{width:auto;min-height:0;padding:18px;margin:0 0 12px;}
+  .cover h1{font-size:24pt;}
+  .stat div{flex:1 1 46%;}
+}
+"""
+
+
+def _esc(value: Any) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def _is_missing(value: Any) -> bool:
+    return value is None or value == "" or (isinstance(value, (list, tuple, dict)) and not value)
+
+
+def _show(value: Any, reason: str = "原报告未提供") -> str:
+    """缺失统一显示 —，并附原因。"""
+    if _is_missing(value):
+        return f'<span class="missing">—（{_esc(reason)}）</span>'
+    return _esc(value)
+
+
+def _as_of_html(facts: dict, fallback: Optional[str] = None) -> str:
+    value = facts.get("data_as_of") or fallback
+    src = facts.get("data_as_of_source")
+    if _is_missing(value):
+        return _show(None, "原报告未提供数据时间")
+    text = _esc(value)
+    if src == "created_at":
+        return f'{text}<span class="note">（原报告未提供数据时间，此处为报告生成时间）</span>'
+    if src == "html":
+        return f'{text}<span class="note">（历史数据为页面解析）</span>'
+    return text
+
+
+def _strip_tags(raw: str) -> str:
+    s = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw or "")
+    s = re.sub(r"(?i)<br\s*/?>", "\n", s)
+    s = re.sub(r"(?i)</(p|div|li|tr|h[1-6])>", "\n", s)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = html.unescape(s)
+    s = re.sub(r"[ \t ]+", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def _inline(text: str) -> str:
+    """text 必须已经 HTML 转义。只恢复白名单内联标签。"""
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", text)
+
+    def _link(m):
+        label, url = m.group(1), m.group(2)
+        if re.match(r"^https?://", url, re.IGNORECASE):
+            return f'<a href="{url}" rel="noopener noreferrer">{label}</a>'
+        return label
+
+    return re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link, text)
+
+
+def md_to_safe_html(text: Optional[str], max_chars: int = 8000) -> str:
+    """把 Markdown / 纯文本渲染成安全 HTML。
+
+    先整体转义，再按行做白名单语法；原始 HTML 标签只会显示成文字，
+    不会被浏览器执行。用于条目摘录，不用于拼装原始报告页面。
+    """
+    if not text:
+        return '<p class="missing">—（原报告未提供正文）</p>'
+    truncated = False
+    if len(text) > max_chars:
+        text = text[:max_chars]
+        truncated = True
+    escaped = html.escape(text, quote=False)
+    lines = escaped.split("\n")
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # fenced code
+        if stripped.startswith("```"):
+            i += 1
+            buf = []
+            while i < n and not lines[i].strip().startswith("```"):
+                buf.append(lines[i])
+                i += 1
+            i += 1
+            out.append("<pre><code>" + "\n".join(buf) + "</code></pre>")
+            continue
+
+        # heading
+        m = re.match(r"^(#{1,4})\s+(.*)$", stripped)
+        if m:
+            level = min(len(m.group(1)) + 1, 4)
+            out.append(f"<h{level}>{_inline(m.group(2))}</h{level}>")
+            i += 1
+            continue
+
+        # hr
+        if re.fullmatch(r"([-*_])\1{2,}", stripped):
+            out.append("<hr/>")
+            i += 1
+            continue
+
+        # table
+        if "|" in stripped and i + 1 < n and re.match(
+                r"^\|?[\s:|-]*-{3,}[\s:|-]*\|?$", lines[i + 1].strip()):
+            header = _split_row(stripped)
+            i += 2
+            rows = []
+            while i < n and "|" in lines[i]:
+                rows.append(_split_row(lines[i].strip()))
+                i += 1
+            html_tbl = ["<table><thead><tr>"]
+            html_tbl += [f"<th>{_inline(c)}</th>" for c in header]
+            html_tbl.append("</tr></thead><tbody>")
+            for r in rows:
+                html_tbl.append("<tr>" + "".join(
+                    f"<td>{_inline(c)}</td>" for c in r) + "</tr>")
+            html_tbl.append("</tbody></table>")
+            out.append("".join(html_tbl))
+            continue
+
+        # blockquote
+        if stripped.startswith("&gt;"):
+            buf = []
+            while i < n and lines[i].strip().startswith("&gt;"):
+                buf.append(re.sub(r"^&gt;\s?", "", lines[i].strip()))
+                i += 1
+            out.append("<blockquote>" + "<br/>".join(_inline(x) for x in buf) + "</blockquote>")
+            continue
+
+        # unordered list
+        if re.match(r"^[-*+]\s+", stripped):
+            buf = []
+            while i < n and re.match(r"^[-*+]\s+", lines[i].strip()):
+                buf.append(re.sub(r"^[-*+]\s+", "", lines[i].strip()))
+                i += 1
+            out.append("<ul>" + "".join(f"<li>{_inline(x)}</li>" for x in buf) + "</ul>")
+            continue
+
+        # ordered list
+        if re.match(r"^\d+\.\s+", stripped):
+            buf = []
+            while i < n and re.match(r"^\d+\.\s+", lines[i].strip()):
+                buf.append(re.sub(r"^\d+\.\s+", "", lines[i].strip()))
+                i += 1
+            out.append("<ol>" + "".join(f"<li>{_inline(x)}</li>" for x in buf) + "</ol>")
+            continue
+
+        # paragraph：连续非空、非特殊行合并
+        buf = [stripped]
+        i += 1
+        while i < n:
+            nxt = lines[i].strip()
+            if not nxt or re.match(r"^(#{1,4}\s|```|[-*+]\s|\d+\.\s|&gt;)", nxt) \
+                    or ("|" in nxt and i + 1 < n and re.match(
+                        r"^\|?[\s:|-]*-{3,}[\s:|-]*\|?$", lines[i + 1].strip())):
+                break
+            buf.append(nxt)
+            i += 1
+        out.append("<p>" + "<br/>".join(_inline(x) for x in buf) + "</p>")
+
+    if truncated:
+        out.append('<p class="note">（原报告过长，此处仅摘录前 '
+                   f'{max_chars} 字；完整内容见条目快照。）</p>')
+    return "\n".join(out)
+
+
+def _split_row(line: str) -> list[str]:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [c.strip() for c in s.split("|")]
+
+
+def _fmt_num(value: Any, suffix: str = "") -> str:
+    if _is_missing(value):
+        return _show(None)
+    try:
+        f = float(value)
+        if f == int(f):
+            return _esc(f"{int(f)}{suffix}")
+        return _esc(f"{f:.2f}{suffix}")
+    except (TypeError, ValueError):
+        return _esc(value)
+
+
+def _facts_table(facts: dict) -> str:
+    rows = [
+        ("标的", facts.get("symbol")),
+        ("名称", facts.get("symbol_name")),
+        ("市场", facts.get("market")),
+        ("评级 / 决策", facts.get("rating") or facts.get("decision")),
+        ("综合评分", facts.get("composite_score")),
+        ("预期收益", facts.get("expected_return_pct")),
+        ("置信度", facts.get("confidence")),
+        ("预测天数", facts.get("prediction_days")),
+    ]
+    cells = []
+    for label, value in rows:
+        if _is_missing(value):
+            shown = _show(None)
+        elif label == "预期收益":
+            shown = _fmt_num(value, "%")
+        elif label == "置信度":
+            shown = _fmt_num(value)
+        elif label == "预测天数":
+            shown = _esc(f"{value} 天")
+        else:
+            shown = _esc(value)
+        cells.append(f"<tr><th style='width:28%'>{_esc(label)}</th><td>{shown}</td></tr>")
+    cells.append(f"<tr><th>数据时间</th><td>{_as_of_html(facts)}</td></tr>")
+    return "<table class='kv'>" + "".join(cells) + "</table>"
+
+
+def _factors_table(facts: dict) -> str:
+    factors = facts.get("factors")
+    if not isinstance(factors, list) or not factors:
+        return ""
+    rows = []
+    for f in factors:
+        if not isinstance(f, dict):
+            continue
+        name = f.get("name")
+        score = f.get("score")
+        rows.append(f"<tr><td>{_show_name(name)}</td><td>{_fmt_num(score)}</td></tr>")
+    if not rows:
+        return ""
+    return ("<h4>因子明细</h4><table><thead><tr><th>因子</th><th>分值</th></tr></thead>"
+            "<tbody>" + "".join(rows) + "</tbody></table>")
+
+
+def _show_name(value: Any) -> str:
+    if _is_missing(value):
+        return _show(None)
+    return _esc(value)
+
+
+def _predictions_table(facts: dict) -> str:
+    preds = facts.get("predictions")
+    if not isinstance(preds, list) or not preds:
+        return ""
+    cols = ["date", "day", "open", "high", "low", "close"]
+    labels = {"date": "日期", "day": "交易日", "open": "开", "high": "高",
+              "low": "低", "close": "收"}
+    present = [c for c in cols if any(isinstance(p, dict) and c in p for p in preds)]
+    if not present:
+        return ""
+    head = "".join(f"<th>{labels[c]}</th>" for c in present)
+    body = []
+    for p in preds:
+        if not isinstance(p, dict):
+            continue
+        body.append("<tr>" + "".join(
+            f"<td>{_esc(p.get(c)) if not _is_missing(p.get(c)) else _show(None)}</td>"
+            for c in present) + "</tr>")
+    return ("<h4>预测表</h4><table><thead><tr>" + head + "</tr></thead><tbody>"
+            + "".join(body) + "</tbody></table>")
+
+
+def _asset_figure(asset: dict, cite: Optional[int], idx: int) -> str:
+    data_url = asset.get("data_url")
+    caption = asset.get("caption") or f"图 {idx}"
+    role = asset.get("role") or "other"
+    if not data_url:
+        return (f'<figure><div class="missing" style="border:1px dashed var(--line);'
+                f'padding:18pt;text-align:center;">原图缺失：截图失败或未提供'
+                f'（{_esc(role)}）</div>'
+                f'<figcaption>{_esc(caption)} · 来源：条目快照'
+                f'{f" · [#{cite}]" if cite else ""}</figcaption></figure>')
+    return (
+        f'<figure><img src="{data_url}" alt="{_esc(caption)}"/>'
+        f'<figcaption>{_esc(caption)} · 角色：{_esc(role)}'
+        f'{f" · [#{cite}]" if cite else ""}</figcaption></figure>'
+    )
+
+
+def _item_block(item: dict, cite: int, assets: list[dict]) -> str:
+    facts = item.get("facts") or {}
+    title = item.get("display_title") or item.get("title") or item.get("original_title") or "未命名条目"
+    note = (item.get("user_note") or "").strip()
+    content = item.get("content_md")
+    if not content and item.get("content_html"):
+        content = _strip_tags(item["content_html"])
+    parts = [
+        '<div class="item">',
+        '<div class="head">',
+        f'<div class="title">{_esc(title)}</div>',
+        f'<div class="cite">[#{cite}]</div>',
+        '</div>',
+        '<div class="meta">'
+        f'来源：{_esc(item.get("source_kind"))}'
+        f' · 采集：{_esc(item.get("captured_at") or "—")}'
+        f' · 数据时间：{_as_of_html(facts)}'
+        f' · 模型：{_esc(item.get("source_model") or "—")}'
+        '</div>',
+        _facts_table(facts),
+        _factors_table(facts),
+        _predictions_table(facts),
+    ]
+    if note:
+        parts.append(f'<div class="note">用户批注：{_esc(note)}</div>')
+    parts.append('<div class="excerpt">' + md_to_safe_html(content) + '</div>')
+    if not assets and _expects_assets(item):
+        parts.append('<p class="note">原图缺失：本条收藏未包含图表截图。</p>')
+    for i, a in enumerate(assets, 1):
+        parts.append(_asset_figure(a, cite, i))
+    parts.append('</div>')
+    return "".join(parts)
+
+
+def _summary_html(items: list[dict], outline: dict, citation_map: dict) -> str:
+    stats = outline.get("stats") or {}
+    times = sorted(
+        str(i.get("data_as_of") or i.get("captured_at") or "")
+        for i in items if (i.get("data_as_of") or i.get("captured_at"))
+    )
+    span = f"{times[0]} 至 {times[-1]}" if times else "—（暂无可用时间）"
+    body = [
+        "<p>"
+        f"本项目共收录 {len(items)} 条研究记录，覆盖 "
+        f"{len(stats.get('symbols') or [])} 个标的、{len(stats.get('topics') or [])} 个主题；"
+        f"数据时间范围：{_esc(span)}。"
+        "</p>",
+        "<p>以下为按条目事实自动汇总的要点（数字均可在附录条目中核对）：</p>",
+        "<ul>",
+    ]
+    by_symbol: dict[str, list[dict]] = {}
+    no_symbol: list[dict] = []
+    for it in items:
+        sym = (it.get("symbol") or "").upper()
+        if sym:
+            by_symbol.setdefault(sym, []).append(it)
+        else:
+            no_symbol.append(it)
+    for sym in sorted(by_symbol):
+        group = sorted(by_symbol[sym], key=lambda x: str(x.get("captured_at") or ""))
+        latest = group[-1]
+        facts = latest.get("facts") or {}
+        cite = citation_map.get(str(latest.get("id")))
+        name = facts.get("symbol_name") or latest.get("symbol_name") or sym
+        score = facts.get("composite_score")
+        rating = facts.get("rating") or facts.get("decision")
+        pieces = [f"<strong>{_esc(name)}（{_esc(sym)}）</strong>：收录 {len(group)} 条"]
+        if not _is_missing(score):
+            pieces.append(f"，最新综合评分 {_fmt_num(score)}")
+        if not _is_missing(rating):
+            pieces.append(f"，评级 {_esc(rating)}")
+        pieces.append(f"（[#{cite}]）" if cite else "")
+        pieces.append("。")
+        body.append("<li>" + "".join(pieces) + "</li>")
+    if no_symbol:
+        body.append(f"<li>其他研究记录 {len(no_symbol)} 条，详见后续章节。</li>")
+    if not by_symbol and not no_symbol:
+        body.append("<li>—（本项目暂无可汇总的条目）</li>")
+    body.append("</ul>")
+    body.append('<p class="note">本摘要由代码按条目事实生成，不含模型推断；'
+                "缺失字段显示「—」，未做任何估算。</p>")
+    return "".join(body)
+
+
+def _scope_html(project: dict, items: list[dict], outline: dict) -> str:
+    stats = outline.get("stats") or {}
+    kinds = stats.get("source_kinds") or {}
+    kind_label = {
+        "chat_message": "对话", "kpred": "Kronos 预测", "debate": "多专家辩论",
+        "artifact": "Artifact", "upload": "上传文件", "manual": "手动",
+    }
+    kind_text = "、".join(f"{kind_label.get(k, k)} {v} 条" for k, v in sorted(kinds.items()))
+    sources = sorted({str(i.get("facts", {}).get("source") or i.get("source_kind"))
+                      for i in items})
+    models = sorted({str(i.get("source_model")) for i in items if i.get("source_model")})
+    times = sorted(str(i.get("data_as_of")) for i in items if i.get("data_as_of"))
+    return (
+        "<table class='kv'>"
+        f"<tr><th style='width:28%'>收录条目</th><td>{len(items)} 条"
+        f"{'（' + _esc(kind_text) + '）' if kind_text else ''}</td></tr>"
+        f"<tr><th>数据时间</th><td>{_esc(times[0] if times else '—')} 至 "
+        f"{_esc(times[-1] if times else '—')}</td></tr>"
+        f"<tr><th>数据来源</th><td>{_esc('、'.join(sources) or '—')}</td></tr>"
+        f"<tr><th>生成模型</th><td>{_esc('、'.join(models) or '—')}</td></tr>"
+        "<tr><th>生成方式</th><td>条目快照 + 代码统计 + 确定性模板；"
+        "所有数字可在附录条目中核对。</td></tr>"
+        "<tr><th>快照说明</th><td>条目在收藏时冻结，原对话删除后仍可查看与导出。</td></tr>"
+        "</table>"
+    )
+
+
+def _risks_html(outline: dict, items: list[dict]) -> str:
+    conflicts = outline.get("conflicts") or []
+    missing = []
+    for it in items:
+        facts = it.get("facts") or {}
+        if _is_missing(facts.get("data_as_of")):
+            missing.append(f"{it.get('title') or it.get('id')}：数据时间缺失")
+        if facts.get("data_as_of_source") == "created_at":
+            missing.append(f"{it.get('title') or it.get('id')}：数据时间为报告生成时间，原始数据时间缺失")
+        if not (it.get("assets") or []) and _expects_assets(it):
+            missing.append(f"{it.get('title') or it.get('id')}：原图缺失")
+    parts = []
+    if conflicts:
+        parts.append("<h3>观点变化</h3>")
+        for c in conflicts:
+            parts.append(f'<div class="conflict"><h4>{_esc(c.get("message"))}</h4><ul>')
+            for ch in c.get("changes") or []:
+                parts.append(
+                    f'<li>{_esc(ch.get("data_as_of") or "—")} · '
+                    f'{_esc(ch.get("direction"))} · {_esc(ch.get("title"))}'
+                    f' [#{esc_cite(outline, ch.get("item_id"))}]</li>')
+            parts.append("</ul></div>")
+    else:
+        parts.append("<p>本项目内未检测到同一标的的方向变化。</p>")
+    parts.append("<h3>数据缺失与限制</h3>")
+    if missing:
+        parts.append("<ul>" + "".join(f"<li>{_esc(m)}</li>" for m in missing) + "</ul>")
+    else:
+        parts.append("<p>未发现数据时间或图表缺失。</p>")
+    parts.append(
+        "<h3>反证与复盘</h3>"
+        "<p>报告按时间顺序保留每次判断及其依据，不删除、不改写历史观点；"
+        "用户批注原样列在对应条目下，供后续复盘。</p>"
+    )
+    return "".join(parts)
+
+
+def esc_cite(outline: dict, item_id: Any) -> str:
+    n = (outline.get("citation_map") or {}).get(str(item_id))
+    return str(n) if n else "—"
+
+
+def _appendix_html(project: dict, items: list[dict], outline: dict,
+                   stats: dict, generated_at: str) -> str:
+    cmap = outline.get("citation_map") or {}
+    rows = []
+    for it in sorted(items, key=lambda x: cmap.get(str(x.get("id")), 9999)):
+        cite = cmap.get(str(it.get("id")), "—")
+        rows.append(
+            "<tr>"
+            f"<td>[#{_esc(cite)}]</td>"
+            f"<td>{_esc(it.get('display_title') or it.get('title') or it.get('original_title'))}</td>"
+            f"<td>{_esc(it.get('source_kind'))}</td>"
+            f"<td>{_esc(it.get('captured_at') or '—')}</td>"
+            f"<td>{_as_of_html(it.get('facts') or {})}</td>"
+            "</tr>"
+        )
+    return (
+        "<table><thead><tr><th style='width:12%'>编号</th><th>标题</th>"
+        "<th style='width:15%'>来源</th><th style='width:20%'>收藏时间</th>"
+        "<th style='width:20%'>数据时间</th></tr></thead><tbody>"
+        + "".join(rows) + "</tbody></table>"
+        "<h3>生成参数</h3>"
+        "<table class='kv'>"
+        f"<tr><th style='width:28%'>模板</th><td>{_esc(project.get('default_template'))}</td></tr>"
+        f"<tr><th>渲染器版本</th><td>{_esc(_RENDERER_VERSION)}</td></tr>"
+        f"<tr><th>生成时间</th><td>{_esc(generated_at)}</td></tr>"
+        f"<tr><th>条目 / 图表</th><td>{len(items)} 条 / {stats.get('assets', 0)} 张</td></tr>"
+        f"<tr><th>缺失图表</th><td>{stats.get('missing_assets', 0)} 条</td></tr>"
+        "<tr><th>数字校验</th><td>本报告未调用模型生成数字，所有数字取自条目 facts / content_json。"
+        "</td></tr>"
+        "</table>"
+    )
+
+
+def _footer(project: dict, generated_at: str) -> str:
+    return (
+        '<div class="footer">'
+        f'<span>{_esc(project.get("title"))} · AI 生成 · 仅供研究记录</span>'
+        f'<span>生成于 {_esc(generated_at)}</span>'
+        '</div>'
+    )
+
+
+def render_report_html(payload: dict) -> tuple[str, dict]:
+    """渲染自包含研报 HTML。
+
+    payload:
+      project, items（含 assets[].data_url）, outline, options, generated_at
+    返回 (html, stats)。
+    """
+    project = payload.get("project") or {}
+    items = payload.get("items") or []
+    outline = payload.get("outline") or {}
+    options = payload.get("options") or {}
+    generated_at = payload.get("generated_at") or datetime.now(timezone.utc).isoformat()
+    stats = dict(outline.get("stats") or {})
+    stats["items"] = len(items)
+    stats["assets"] = sum(len(i.get("assets") or []) for i in items)
+    stats["missing_assets"] = sum(
+        1 for i in items if not (i.get("assets") or []) and _expects_assets(i)
+    )
+    stats["renderer_version"] = _RENDERER_VERSION
+
+    by_id = {str(i.get("id")): i for i in items}
+    cmap = outline.get("citation_map") or {}
+    sections = outline.get("sections") or []
+    watermark = (options.get("watermark") or "").strip()
+
+    # ── 封面 ────────────────────────────────────────────────
+    times = sorted(str(i.get("data_as_of")) for i in items if i.get("data_as_of"))
+    data_span = f"{times[0]} 至 {times[-1]}" if times else "—（原报告未提供数据时间）"
+    cover = ""
+    if options.get("include_cover", True):
+        cover = (
+            '<section class="page cover">'
+            '<div>'
+            '<div class="eyebrow">HUNTER RESEARCH ARCHIVE</div>'
+            f'<h1>{_esc(project.get("title"))}</h1>'
+            '<div class="subtitle">研究记录与图表汇编</div>'
+            '<div style="margin-top:8mm"><span class="badge">AI 生成 · 仅供研究记录</span></div>'
+            '</div>'
+            '<div class="meta">'
+            f'<div>收录 {len(items)} 条研究 · {stats.get("assets", 0)} 张图表</div>'
+            f'<div>数据截至：{_esc(data_span)}</div>'
+            f'<div>生成于 {_esc(generated_at)} · 由猎鹿人（Hunter）整理</div>'
+            f'<div>项目范围：{_esc(project.get("scope_label") or project.get("scope_key") or "—")}</div>'
+            '</div>'
+            f'{_footer(project, generated_at)}'
+            '</section>'
+        )
+
+    # ── 目录 ────────────────────────────────────────────────
+    toc = ""
+    if options.get("include_toc", True):
+        lis = []
+        for idx, sec in enumerate(sections, 1):
+            lis.append(
+                f'<li><span class="num">{_esc(sec.get("title", "").split("、")[0])}</span>'
+                f'<a href="#sec-{idx}">{_esc(sec.get("title"))}</a>'
+                f'<span class="note"> · {len(sec.get("item_ids") or [])} 条</span></li>'
+            )
+        toc = ('<section class="page"><h1>目录</h1><div class="toc"><ol>'
+               + "".join(lis) + '</ol></div>'
+               f'{_footer(project, generated_at)}</section>')
+
+    # ── 图表集（所有资产汇总，方案 8.1 第四节）────────────────
+    figures: list[str] = []
+    fig_no = 0
+    for it in sorted(items, key=lambda x: cmap.get(str(x.get("id")), 9999)):
+        cite = cmap.get(str(it.get("id")))
+        for a in it.get("assets") or []:
+            fig_no += 1
+            figures.append(_asset_figure(a, cite, fig_no))
+    if not figures:
+        figures.append('<p class="missing">—（本项目暂无图表资产；'
+                       '收藏时未提供截图，报告不生成占位图。）</p>')
+    figures_section = (
+        '<section class="page"><h1>图表集</h1>'
+        + "".join(figures) + _footer(project, generated_at) + '</section>'
+    )
+
+    # ── 正文章节（图表集在 outline 里独立成章，目录也会列出）──
+    body_sections: list[str] = []
+    figures_inserted = False
+    for idx, sec in enumerate(sections, 1):
+        key = sec.get("key") or ""
+        title = sec.get("title") or ""
+        ids = [str(x) for x in (sec.get("item_ids") or [])]
+        inner = ""
+        if key == "summary":
+            inner = _summary_html(items, outline, cmap)
+        elif key == "scope":
+            inner = _scope_html(project, items, outline)
+        elif key == "figures":
+            figures_inserted = True
+            inner = "".join(figures)
+        elif key == "risks":
+            inner = _risks_html(outline, items)
+        elif key == "appendix":
+            inner = _appendix_html(project, items, outline, stats, generated_at)
+        else:
+            blocks = []
+            for iid in ids:
+                it = by_id.get(iid)
+                if not it:
+                    continue
+                cite = cmap.get(iid, 0)
+                blocks.append(_item_block(it, cite, it.get("assets") or []))
+            inner = "".join(blocks) or '<p class="missing">—（本章暂无可用条目）</p>'
+        body_sections.append(
+            f'<section class="page" id="sec-{idx}"><h1>{_esc(title)}</h1>'
+            f'{inner}{_footer(project, generated_at)}</section>'
+        )
+    if not figures_inserted:
+        body_sections.append(figures_section)
+
+    # ── 免责声明 ────────────────────────────────────────────
+    disclaimer = ""
+    if options.get("disclaimer", True):
+        disclaimer = (
+            '<section class="page"><h1>免责声明</h1>'
+            f'<p>{_esc(DISCLAIMER)}</p>'
+            '<p class="note">本报告为 AI 辅助整理的研究档案，不构成投资建议。'
+            '报告中的每条数字均来自条目快照，可在附录条目中核对；'
+            '缺失字段统一以「—」标注，未做估算。</p>'
+            f'{_footer(project, generated_at)}</section>'
+        )
+
+    watermark_html = f'<div class="watermark">{_esc(watermark)}</div>' if watermark else ""
+
+    doc = (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'/>"
+        "<meta name='robots' content='noindex,nofollow'/>"
+        f"<title>{_esc(project.get('title'))} · 研究记录</title>"
+        f"<style>{_CSS}</style></head><body>"
+        f"{watermark_html}{cover}{toc}{''.join(body_sections)}{disclaimer}"
+        "</body></html>"
+    )
+    stats["html_bytes"] = len(doc.encode("utf-8"))
+    stats["sections"] = len(sections)
+    return doc, stats
+
+
+def write_report_file(storage_key: str, html_text: str) -> int:
+    """把 HTML 写到私有目录，返回字节数。"""
+    import os
+    from app.services.research.assets import research_root
+    root = os.path.abspath(research_root())
+    path = os.path.abspath(os.path.join(root, storage_key))
+    if not path.startswith(root + os.sep):
+        raise ValueError("非法报告路径")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = html_text.encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(data)
+    return len(data)
+
+
+def read_report_file(storage_key: str) -> Optional[bytes]:
+    import os
+    from app.services.research.assets import research_root
+    key = (storage_key or "").replace("\\", "/").lstrip("/")
+    if not key or ".." in key.split("/"):
+        return None
+    root = os.path.abspath(research_root())
+    path = os.path.abspath(os.path.join(root, key))
+    if not path.startswith(root + os.sep):
+        return None
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None

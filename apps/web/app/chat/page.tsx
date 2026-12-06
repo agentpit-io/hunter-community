@@ -8,6 +8,8 @@ import ChatSidebar from './components/ChatSidebar'
 import ChatWorkspace from './components/ChatWorkspace'
 import WatchlistPanel from './components/WatchlistPanel'
 import ArtifactPanel, { type ReportContent } from './components/ArtifactPanel'
+import CollectToProjectModal from './components/CollectToProjectModal'
+import type { CollectPayload } from './lib/researchClient'
 import DebateDepthPicker from './components/DebateDepthPicker'
 import type { MessagePartTool } from './lib/types'
 import type { DebateDepth } from './lib/debateClient'
@@ -27,6 +29,8 @@ function ChatPageInner() {
   const [forceNew, setForceNew] = useState(false)
   const [artifactPart, setArtifactPart] = useState<MessagePartTool | null>(null)
   const [reportContent, setReportContent] = useState<ReportContent | null>(null)
+  /** 收藏 Artifact 报告到研究项目 · 弹窗数据 */
+  const [collectPayload, setCollectPayload] = useState<CollectPayload | null>(null)
   const [sidebarKey, setSidebarKey] = useState(0)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [isMobile, setIsMobile] = useState(false)
@@ -450,6 +454,7 @@ function ChatPageInner() {
           part={artifactPart}
           report={reportContent}
           onClose={handleCloseArtifact}
+          onCollect={setCollectPayload}
         />
       )}
       </div>{/* end · flex row · sidebar+workspace+artifact */}
@@ -459,6 +464,13 @@ function ChatPageInner() {
         open={depthPickerOpen}
         onClose={() => { setDepthPickerOpen(false); setPendingDebateTpl(null) }}
         onConfirm={handleDepthConfirm}
+      />
+
+      {/* 收藏到研究项目 · Artifact 面板顶部「收藏」入口 */}
+      <CollectToProjectModal
+        open={!!collectPayload}
+        payload={collectPayload}
+        onClose={() => setCollectPayload(null)}
       />
     </div>
   )
