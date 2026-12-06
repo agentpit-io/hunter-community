@@ -1276,6 +1276,7 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
   const [bundleError, setBundleError] = useState('')
   /** 生成完整报告时的按钮 loading · 取图失败不阻断（HTML 走灰块占位） */
   const [reportLoading, setReportLoading] = useState(false)
+  const [mdLoading, setMdLoading] = useState(false)
   const [reportError, setReportError] = useState('')
   const [reportNotice, setReportNotice] = useState('')
 
@@ -1357,18 +1358,30 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
     }
   }
 
-  const handleDownloadMd = () => {
+  const handleDownloadMd = async () => {
+    if (mdLoading) return
     setReportError('')
+    setReportNotice('')
+    setMdLoading(true)
     try {
       const focusCode = hints?.focus_code || ''
-      // 只能复用已加载、且与聚焦指数一致的 bundle；不额外发请求，避免下载按钮变慢
-      const mdBundle = bundle && bundle.code === focusCode ? bundle : null
+      // 优先复用与聚焦指数一致的 bundle；不一致就按聚焦指数取一次（命中 5 分钟缓存）
+      let mdBundle = bundle && bundle.code === focusCode ? bundle : null
+      if (!mdBundle && focusCode) {
+        try {
+          mdBundle = await loadBundle(focusCode, 120, 60)
+        } catch {
+          mdBundle = null // 不阻断 · 报告里注明跨周期信号暂未返回
+        }
+      }
       const md = buildMacdReportMarkdown(data, turnText, mdBundle)
       downloadReport(md, { sessionTitle: '大盘背离诊断' })
       setReportNotice('Markdown 已开始下载')
       setTimeout(() => setReportNotice(''), 3000)
     } catch {
       setReportError('Markdown 生成失败，请重试')
+    } finally {
+      setMdLoading(false)
     }
   }
 
@@ -1491,6 +1504,7 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
           <button
             type="button"
             onClick={handleDownloadMd}
+            disabled={mdLoading}
             style={{
               alignSelf: 'flex-start',
               display: 'inline-flex',
@@ -1504,11 +1518,12 @@ export default function IndexMacdDivergenceCard({ data, messageId, turnText, onO
               fontSize: 12.5,
               fontWeight: 600,
               fontFamily: 'inherit',
-              cursor: 'pointer',
+              cursor: mdLoading ? 'wait' : 'pointer',
+              opacity: mdLoading ? 0.7 : 1,
             }}
           >
             <Download size={13} />
-            下载 Markdown
+            {mdLoading ? '正在生成 Markdown…' : '下载 Markdown'}
           </button>
 
           {reportError && (
