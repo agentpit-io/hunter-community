@@ -124,7 +124,7 @@ export function downloadReport(text: string, meta: { sessionTitle?: string; sess
     '',
   ].filter(Boolean).join('\n')
 
-  const blob = new Blob([frontmatter + text], { type: 'text/markdown;charset=utf-8' })
+  const blob = new Blob([frontmatter + '\n\n' + text], { type: 'text/markdown;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
