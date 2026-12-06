@@ -173,4 +173,6 @@ def test_live_six_indices_multi_period_api_and_alerts():
     assert r_sk.status_code == 200
     sk_data = r_sk.json()
     assert sk_data["key"] == "hunter_index_macd_divergence_alert"
-    assert sk_data["name"] == "大盘多周期MACD背离哨兵"
+    # 侧栏用短名（4~6 字，避免胶囊按钮截断），完整名称在 full_name 字段。
+    assert sk_data["name"] == "大盘背离哨兵"
+    assert sk_data["full_name"] == "大盘多周期MACD背离哨兵"
