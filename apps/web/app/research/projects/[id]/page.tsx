@@ -27,6 +27,14 @@ function fmt(value: any): string {
   return String(value)
 }
 
+/** 股票编码旁一律带上名称：688111 → 金山办公（688111）。 */
+function fmtSymbol(code: any, name: any): string {
+  const c = fmt(code)
+  const n = fmt(name)
+  if (c === '—') return '—'
+  return n === '—' || n === c ? c : `${n}（${c}）`
+}
+
 function fmtTime(value?: string | null): string {
   if (!value) return '—'
   const d = new Date(value)
@@ -492,7 +500,7 @@ export default function ResearchProjectDetailPage() {
                 </div>
                 <div className="rd-item-meta">
                   {SOURCE_LABEL[item.source_kind] || item.source_kind}
-                  {item.symbol ? ` · ${item.symbol}` : ''}
+                  {item.symbol ? ` · ${fmtSymbol(item.symbol, item.symbol_name)}` : ''}
                   {' · '}{fmt(item.data_as_of)}
                 </div>
                 {item.assets?.length > 0 && (
@@ -559,7 +567,7 @@ export default function ResearchProjectDetailPage() {
                       条目事实（报告只引用这里）
                     </div>
                     <div className="rd-kv">
-                      <b>标的</b><span>{fmt(selected.facts?.symbol || selected.symbol)}</span>
+                      <b>标的</b><span>{fmtSymbol(selected.facts?.symbol || selected.symbol, selected.facts?.symbol_name || selected.symbol_name)}</span>
                       <b>名称</b><span>{fmt(selected.facts?.symbol_name || selected.symbol_name)}</span>
                       <b>市场</b><span>{fmt(selected.facts?.market || selected.market)}</span>
                       <b>评级 / 决策</b><span>{fmt(selected.facts?.rating || selected.facts?.decision)}</span>

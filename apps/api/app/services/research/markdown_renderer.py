@@ -14,6 +14,13 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from app.services.research.report_renderer import (
+    _display_title,
+    _factor_items,
+    _fmt_created,
+    _parse_predictions_from_html,
+)
+
 DISCLAIMER = (
     "本报告由猎鹿人（Hunter）根据用户收藏的对话研究内容自动整理生成，"
     "仅供研究记录与个人复盘使用，不构成任何投资建议或收益承诺。"
@@ -32,6 +39,24 @@ def _fmt_cell(value: Any, default: str = "—") -> str:
         return default
     s = str(value).replace("|", "\\|").replace("\n", "<br>")
     return s.strip()
+
+
+def _signed_num(value: Any, digits: int) -> str:
+    if _is_missing(value):
+        return "—"
+    try:
+        return f"{float(value):+.{digits}f}"
+    except (TypeError, ValueError):
+        return _fmt_cell(value)
+
+
+def _weight_pct(value: Any) -> str:
+    if _is_missing(value):
+        return "—"
+    try:
+        return f"{round(float(value) * 100, 1):g}%"
+    except (TypeError, ValueError):
+        return _fmt_cell(value)
 
 
 def _demote_markdown_headers(md: str, levels: int = 2) -> str:
@@ -122,11 +147,13 @@ def render_report_markdown(payload: dict) -> tuple[str, dict]:
     times = sorted(str(i.get("data_as_of")) for i in items if i.get("data_as_of"))
     data_span = f"{times[0]} 至 {times[-1]}" if times else "—（原报告未提供数据时间）"
 
-    title = project.get("title") or "研究项目研报"
+    title = _display_title(project, items)
+    created_at = project.get("created_at") or generated_at
     lines: list[str] = [
         f"# {title}",
         "",
-        f"> 生成时间：{generated_at}",
+        f"> 报告创建：{_fmt_created(created_at)}",
+        f"> 导出时间：{generated_at}",
         f"> 数据时间：{data_span}",
         f"> 收录 {len(items)} 条研究 · {total_assets} 张图表",
         "> 本报告为 AI 辅助整理的研究档案，不构成投资建议。",
@@ -278,24 +305,41 @@ def render_report_markdown(payload: dict) -> tuple[str, dict]:
                     meta_bits.append(f"模型：{it['source_model']}")
                 lines.append("- " + " · ".join(meta_bits))
 
+                symbol = facts.get("symbol") or it.get("symbol")
+                symbol_name = facts.get("symbol_name") or it.get("symbol_name")
+                if not _is_missing(symbol):
+                    shown_symbol = (f"{symbol_name}（{symbol}）"
+                                    if not _is_missing(symbol_name)
+                                    and str(symbol_name) != str(symbol)
+                                    else str(symbol))
+                    lines.append(f"- 标的：{_fmt_cell(shown_symbol)}")
                 if not _is_missing(facts.get("rating")):
                     lines.append(f"- 评级：{facts.get('rating')}")
                 if not _is_missing(facts.get("composite_score")):
                     lines.append(f"- 综合评分：{facts.get('composite_score')}")
                 lines.append("")
 
-                # 因子表
-                factors = facts.get("factors")
-                if isinstance(factors, list) and factors:
-                    lines.append("| 因子 | 评分 |")
-                    lines.append("|---|---:|")
+                # 因子明细：因子 / 方向 / 评分 / 权重 / 贡献
+                factors = _factor_items(it)
+                if factors:
+                    lines.append("**因子明细**")
+                    lines.append("")
+                    lines.append("| 因子 | 方向（← 空　多 →） | 评分 | 权重 | 贡献 |")
+                    lines.append("|---|:---:|---:|---:|---:|")
                     for f in factors:
-                        if isinstance(f, dict):
-                            lines.append(f"| {_fmt_cell(f.get('name'))} | {_fmt_cell(f.get('score'))} |")
+                        direction = f.get("direction") or "—"
+                        lines.append(
+                            f"| {_fmt_cell(f.get('name'))} | {_fmt_cell(direction)} | "
+                            f"{_signed_num(f.get('score'), 2)} | "
+                            f"{_weight_pct(f.get('weight'))} | "
+                            f"{_signed_num(f.get('contribution'), 3)} |"
+                        )
                     lines.append("")
 
-                # 预测表
+                # 预测表（历史快照没 payload 时从 content_html 解析）
                 preds = facts.get("predictions")
+                if not (isinstance(preds, list) and preds):
+                    preds = _parse_predictions_from_html(it.get("content_html"))
                 if isinstance(preds, list) and preds:
                     lines.append("| 日期 | 开盘 | 最高 | 最低 | 收盘 |")
                     lines.append("|---|---:|---:|---:|---:|")

@@ -16,7 +16,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 DISCLAIMER = (
@@ -103,6 +103,15 @@ figure img{max-width:100%;height:auto;display:block;border:1px solid var(--line)
 figcaption{font-size:8.5pt;color:var(--muted);margin-top:3pt;}
 .note{font-size:8.5pt;color:var(--muted);}
 .missing{color:var(--muted);font-style:italic;}
+.factor-table td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.factor-table th.dir,.factor-table td.dir{min-width:86pt;}
+.dirbar{display:flex;align-items:center;gap:4pt;}
+.dirbar .cap{font-size:7.5pt;color:var(--muted);line-height:1;}
+.dirbar .track{position:relative;flex:1;min-width:44pt;height:6pt;
+  background:#EFE7DA;border-radius:3pt;}
+.dirbar .track i{position:absolute;top:0;height:6pt;border-radius:3pt;}
+.dirbar .track b{position:absolute;left:50%;top:-1.5pt;width:1px;height:9pt;
+  background:#B9AC97;}
 .conflict{background:#FBF1E4;border:1px solid #E4C9A8;border-radius:6px;
   padding:8pt 10pt;margin:8pt 0;}
 .conflict h4{margin:0 0 4pt;color:#9B571F;font-family:inherit;font-size:10.5pt;}
@@ -336,6 +345,12 @@ def _facts_table(facts: dict) -> str:
     for label, value in rows:
         if _is_missing(value):
             shown = _show(None)
+        elif label == "标的":
+            # 有股票名时，凡出现编码的地方都带上名称，避免只看到 688111。
+            name = facts.get("symbol_name")
+            shown = (f"{_esc(value)}（{_esc(name)}）"
+                     if not _is_missing(name) and str(name) != str(value)
+                     else _esc(value))
         elif label == "预期收益":
             shown = _fmt_num(value, "%")
         elif label == "置信度":
@@ -349,31 +364,235 @@ def _facts_table(facts: dict) -> str:
     return "<table class='kv'>" + "".join(cells) + "</table>"
 
 
-def _factors_table(facts: dict) -> str:
-    factors = facts.get("factors")
-    if not isinstance(factors, list) or not factors:
+def _factor_items(item: dict) -> list[dict]:
+    """取因子明细：facts 为主，content_json 补齐权重 / 贡献。
+
+    早期收藏只把 name/score 写进 facts，权重与贡献仍完整保存在
+    content_json.factors 里，报告导出时必须把它们补回来。
+    """
+    facts = item.get("facts") or {}
+    cj = item.get("content_json") or {}
+    raw_facts = facts.get("factors") if isinstance(facts.get("factors"), list) else []
+    raw_cj = cj.get("factors") if isinstance(cj, dict) and isinstance(
+        cj.get("factors"), list) else []
+
+    def _name(f: dict) -> Optional[str]:
+        name = f.get("name") or f.get("label") or f.get("key")
+        return None if _is_missing(name) else str(name)
+
+    def _index(rows: list) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for f in rows:
+            if not isinstance(f, dict):
+                continue
+            name = _name(f)
+            if name:
+                out[name] = f
+        return out
+
+    if not raw_facts and not raw_cj:
+        # 历史快照：payload_json 为空、content_json 也没有因子，
+        # 但 content_html 里保留了完整因子行，直接按模板结构解析回来。
+        return _parse_factors_from_html(item.get("content_html"))
+
+    cj_by_name = _index(raw_cj)
+    out = []
+    seen: set[str] = set()
+    for f in raw_facts:
+        if not isinstance(f, dict):
+            continue
+        name = _name(f)
+        if not name:
+            continue
+        extra = cj_by_name.get(name, {})
+        score = f.get("score")
+        if _is_missing(score):
+            score = extra.get("score")
+        weight = f.get("weight")
+        if _is_missing(weight):
+            weight = extra.get("weight")
+        contribution = f.get("contribution")
+        if _is_missing(contribution):
+            contribution = extra.get("contribution")
+        out.append({
+            "name": name,
+            "score": score,
+            "weight": weight,
+            "contribution": contribution,
+            "direction": f.get("direction") or _direction_of(score),
+        })
+        seen.add(name)
+    for f in raw_cj:
+        if not isinstance(f, dict):
+            continue
+        name = _name(f)
+        if not name or name in seen:
+            continue
+        out.append({
+            "name": name,
+            "score": f.get("score"),
+            "weight": f.get("weight"),
+            "contribution": f.get("contribution"),
+            "direction": f.get("direction") or _direction_of(f.get("score")),
+        })
+    return out
+
+
+_FACTOR_ROW_RE = re.compile(
+    r'<div class="factor-row">.*?'
+    r'<span class="factor-name">(.*?)</span>.*?'
+    r'<span class="factor-score"[^>]*>(.*?)</span>.*?'
+    r'<span class="factor-weight">(.*?)</span>.*?'
+    r'<span class="factor-contrib"[^>]*>(.*?)</span>',
+    re.S,
+)
+
+
+def _parse_factors_from_html(raw_html: Optional[str]) -> list[dict]:
+    """从报告 HTML 的因子行里解析 名称/评分/权重/贡献（只读兜底）。
+
+    只解析本系统模板生成的结构化 class，不执行任何 HTML；解析不到就
+    返回空，报告里如实显示「—」，不编造数字。
+    """
+    if not raw_html:
+        return []
+    out = []
+    for name, score, weight, contrib in _FACTOR_ROW_RE.findall(raw_html):
+        def _clean(x: str) -> str:
+            return html.unescape(re.sub(r"<[^>]+>", "", x or "")).strip()
+
+        name_v = _clean(name)
+        if not name_v:
+            continue
+        score_v = _clean(score)
+        weight_v = _clean(weight)
+        contrib_v = _clean(contrib)
+
+        def _num(text: str, scale: float = 1.0) -> Optional[float]:
+            m = re.search(r"[-+]?\d+(?:\.\d+)?", text or "")
+            if not m:
+                return None
+            try:
+                return float(m.group(0)) / scale if scale != 1.0 else float(m.group(0))
+            except ValueError:
+                return None
+
+        weight_num = _num(weight_v, scale=100.0) if "%" in weight_v else _num(weight_v)
+        out.append({
+            "name": name_v,
+            "score": _num(score_v),
+            "weight": weight_num,
+            "contribution": _num(contrib_v),
+            "direction": _direction_of(_num(score_v)),
+        })
+    return out
+
+
+def _direction_of(score: Any) -> Optional[str]:
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return None
+    if value > 0:
+        return "多"
+    if value < 0:
+        return "空"
+    return "中性"
+
+
+def _signed(value: Any, digits: int = 2, suffix: str = "") -> str:
+    """带符号数字；缺失按统一「—（原因）」显示，不补 0。"""
+    if _is_missing(value):
+        return _show(None)
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return _esc(value)
+    sign = "+" if f >= 0 else ""
+    return _esc(f"{sign}{f:.{digits}f}{suffix}")
+
+
+def _direction_cell(score: Any, direction: Optional[str]) -> str:
+    """方向列：← 空 · 多 → 的横条，方向与颜色只由评分符号决定。"""
+    if _is_missing(score):
+        return _show(None)
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return _esc(direction or score)
+    width = min(abs(value) * 50.0, 50.0)
+    left = 50.0 if value >= 0 else 50.0 - width
+    color = "var(--up)" if value > 0 else "var(--down)" if value < 0 else "var(--muted)"
+    label = direction or _direction_of(value) or "中性"
+    return (
+        '<div class="dirbar">'
+        '<span class="cap">空</span>'
+        '<span class="track">'
+        f'<i style="left:{left:.1f}%;width:{width:.1f}%;background:{color};"></i>'
+        '<b></b></span>'
+        f'<span class="cap">多</span>'
+        f'<span class="cap" style="color:{color};font-weight:600;">{_esc(label)}</span>'
+        '</div>'
+    )
+
+
+def _factors_table(item: dict) -> str:
+    factors = _factor_items(item)
+    if not factors:
         return ""
     rows = []
     for f in factors:
-        if not isinstance(f, dict):
+        weight = f.get("weight")
+        weight_text = (_fmt_num(round(float(weight) * 100, 1), "%")
+                       if not _is_missing(weight) else _show(None))
+        rows.append(
+            "<tr>"
+            f"<td>{_esc(f.get('name'))}</td>"
+            f"<td class='dir'>{_direction_cell(f.get('score'), f.get('direction'))}</td>"
+            f"<td class='num'>{_signed(f.get('score'), 2)}</td>"
+            f"<td class='num'>{weight_text}</td>"
+            f"<td class='num'>{_signed(f.get('contribution'), 3)}</td>"
+            "</tr>"
+        )
+    return (
+        "<h4>因子明细</h4>"
+        "<table class='factor-table'><thead><tr>"
+        "<th>因子</th><th class='dir'>方向（← 空　多 →）</th>"
+        "<th class='num'>评分</th><th class='num'>权重</th><th class='num'>贡献</th>"
+        "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
+    )
+
+
+_DAILY_TABLE_RE = re.compile(r'<table class="daily">.*?<tbody>(.*?)</tbody>', re.S)
+_TR_RE = re.compile(r"<tr>(.*?)</tr>", re.S)
+_TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S)
+
+
+def _parse_predictions_from_html(raw_html: Optional[str]) -> list[dict]:
+    """历史快照没有 payload 时，从报告 HTML 的每日预测表解析回来。"""
+    if not raw_html:
+        return []
+    m = _DAILY_TABLE_RE.search(raw_html)
+    if not m:
+        return []
+    out = []
+    for tr in _TR_RE.findall(m.group(1)):
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
+                 for c in _TD_RE.findall(tr)]
+        if len(cells) < 5 or not re.match(r"\d{4}-\d{2}-\d{2}", cells[0]):
             continue
-        name = f.get("name")
-        score = f.get("score")
-        rows.append(f"<tr><td>{_show_name(name)}</td><td>{_fmt_num(score)}</td></tr>")
-    if not rows:
-        return ""
-    return ("<h4>因子明细</h4><table><thead><tr><th>因子</th><th>分值</th></tr></thead>"
-            "<tbody>" + "".join(rows) + "</tbody></table>")
+        out.append({
+            "date": cells[0], "open": cells[1], "high": cells[2],
+            "low": cells[3], "close": cells[4],
+        })
+    return out
 
 
-def _show_name(value: Any) -> str:
-    if _is_missing(value):
-        return _show(None)
-    return _esc(value)
-
-
-def _predictions_table(facts: dict) -> str:
+def _predictions_table(item: dict) -> str:
+    facts = item.get("facts") or {}
     preds = facts.get("predictions")
+    if not (isinstance(preds, list) and preds):
+        preds = _parse_predictions_from_html(item.get("content_html"))
     if not isinstance(preds, list) or not preds:
         return ""
     cols = ["date", "day", "open", "high", "low", "close"]
@@ -431,8 +650,8 @@ def _item_block(item: dict, cite: int, fig_records: list[dict], figures_mode: st
         f' · 模型：{_esc(item.get("source_model") or "—")}'
         '</div>',
         _facts_table(facts),
-        _factors_table(facts),
-        _predictions_table(facts),
+        _factors_table(item),
+        _predictions_table(item),
     ]
     if note:
         parts.append(f'<div class="note">用户批注：{_esc(note)}</div>')
@@ -569,7 +788,8 @@ def esc_cite(outline: dict, item_id: Any) -> str:
 
 
 def _appendix_html(project: dict, items: list[dict], outline: dict,
-                   stats: dict, generated_at: str) -> str:
+                   stats: dict, generated_at: str,
+                   created_at: Optional[str] = None) -> str:
     cmap = outline.get("citation_map") or {}
     rows = []
     for it in sorted(items, key=lambda x: cmap.get(str(x.get("id")), 9999)):
@@ -592,7 +812,8 @@ def _appendix_html(project: dict, items: list[dict], outline: dict,
         "<table class='kv'>"
         f"<tr><th style='width:28%'>模板</th><td>{_esc(project.get('default_template'))}</td></tr>"
         f"<tr><th>渲染器版本</th><td>{_esc(_RENDERER_VERSION)}</td></tr>"
-        f"<tr><th>生成时间</th><td>{_esc(generated_at)}</td></tr>"
+        f"<tr><th>报告创建</th><td>{_esc(_fmt_created(created_at))}</td></tr>"
+        f"<tr><th>导出时间</th><td>{_esc(generated_at)}</td></tr>"
         f"<tr><th>条目 / 图表</th><td>{len(items)} 条 / {stats.get('assets', 0)} 张</td></tr>"
         f"<tr><th>缺失图表</th><td>{stats.get('missing_assets', 0)} 条</td></tr>"
         "<tr><th>数字校验</th><td>本报告未调用模型生成数字，所有数字取自条目 facts / content_json。"
@@ -601,11 +822,81 @@ def _appendix_html(project: dict, items: list[dict], outline: dict,
     )
 
 
-def _footer(project: dict, generated_at: str) -> str:
+_CST = timezone(timedelta(hours=8))
+
+
+def _fmt_created(value: Any) -> str:
+    """把创建时间按北京时间显示；解析失败原样返回，不编造日期。"""
+    if _is_missing(value):
+        return "—"
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value).replace("T", " ")[:16]
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(_CST)
+    return dt.strftime("%Y-%m-%d %H:%M") + " CST"
+
+
+def _scope_code(project: dict, items: list[dict]) -> Optional[str]:
+    key = str(project.get("scope_key") or "")
+    if key.startswith("symbol:"):
+        return key.split(":", 1)[1].strip().upper() or None
+    facts_sym = next(
+        (str(i.get("symbol") or (i.get("facts") or {}).get("symbol") or "").upper()
+         for i in items if i.get("symbol") or (i.get("facts") or {}).get("symbol")),
+        "",
+    )
+    return facts_sym or None
+
+
+def _scope_symbol_name(project: dict, items: list[dict]) -> Optional[str]:
+    code = _scope_code(project, items)
+    if not code:
+        return None
+    for it in items:
+        facts = it.get("facts") or {}
+        sym = str(it.get("symbol") or facts.get("symbol") or "").upper()
+        if sym and sym != code:
+            continue
+        name = str(facts.get("symbol_name") or it.get("symbol_name") or "").strip()
+        if name and name.upper() != code:
+            return name
+    return None
+
+
+def _display_title(project: dict, items: list[dict]) -> str:
+    """项目名里的股票编码一律补上股票名称。
+
+    历史项目可能只存了 “688111 · 个股研究”，导出时按条目事实补成
+    “金山办公(688111) · 个股研究”，不改数据库里的用户可编辑标题。
+    """
+    title = str(project.get("title") or "").strip() or "研究记录"
+    code = _scope_code(project, items)
+    name = _scope_symbol_name(project, items)
+    if not code or not name or name in title:
+        return title
+    if code in title:
+        return title.replace(code, f"{name}({code})", 1)
+    return f"{name}({code}) · {title}"
+
+
+def _display_scope(project: dict, items: list[dict]) -> str:
+    label = str(project.get("scope_label") or project.get("scope_key") or "—")
+    code = _scope_code(project, items)
+    name = _scope_symbol_name(project, items)
+    if not code or not name or name in label:
+        return label
+    if code in label:
+        return label.replace(code, f"{name}({code})", 1)
+    return f"{name}({code}) · {label}"
+
+
+def _footer(project: dict, created_at: Any, items: Optional[list[dict]] = None) -> str:
     return (
         '<div class="footer">'
-        f'<span>{_esc(project.get("title"))} · AI 生成 · 仅供研究记录</span>'
-        f'<span>生成于 {_esc(generated_at)}</span>'
+        f'<span>{_esc(_display_title(project, items or []))} · AI 生成 · 仅供研究记录</span>'
+        f'<span>创建于 {_esc(_fmt_created(created_at))}</span>'
         '</div>'
     )
 
@@ -622,6 +913,9 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
     outline = payload.get("outline") or {}
     options = payload.get("options") or {}
     generated_at = payload.get("generated_at") or datetime.now(timezone.utc).isoformat()
+    # 报告上展示的是项目创建日期（研究档案从哪天开始），不是本次导出时间；
+    # 导出时间只留在附录「生成参数」里供追溯。
+    created_at = project.get("created_at") or generated_at
     stats = dict(outline.get("stats") or {})
     stats["items"] = len(items)
     stats["assets"] = sum(len(i.get("assets") or []) for i in items)
@@ -644,17 +938,17 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
             '<section class="page cover">'
             '<div>'
             '<div class="eyebrow">HUNTER RESEARCH ARCHIVE</div>'
-            f'<h1>{_esc(project.get("title"))}</h1>'
+            f'<h1>{_esc(_display_title(project, items))}</h1>'
             '<div class="subtitle">研究记录与图表汇编</div>'
             '<div style="margin-top:8mm"><span class="badge">AI 生成 · 仅供研究记录</span></div>'
             '</div>'
             '<div class="meta">'
             f'<div>收录 {len(items)} 条研究 · {stats.get("assets", 0)} 张图表</div>'
             f'<div>数据截至：{_esc(data_span)}</div>'
-            f'<div>生成于 {_esc(generated_at)} · 由猎鹿人（Hunter）整理</div>'
-            f'<div>项目范围：{_esc(project.get("scope_label") or project.get("scope_key") or "—")}</div>'
+            f'<div>创建于 {_esc(_fmt_created(created_at))} · 由猎鹿人（Hunter）整理</div>'
+            f'<div>项目范围：{_esc(_display_scope(project, items))}</div>'
             '</div>'
-            f'{_footer(project, generated_at)}'
+            f'{_footer(project, created_at, items)}'
             '</section>'
         )
 
@@ -675,7 +969,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
             )
         toc = ('<section class="page"><h1>目录</h1><div class="toc"><ol>'
                + "".join(lis) + '</ol></div>'
-               f'{_footer(project, generated_at)}</section>')
+               f'{_footer(project, created_at, items)}</section>')
 
     # ── 资产统一编号与映射 ────────────────────────────────────
     figures_mode = options.get("figures_mode", "inline")
@@ -731,7 +1025,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
 
     figures_section = (
         '<section class="page"><h1>图表集</h1>'
-        + figures_inner + _footer(project, generated_at) + '</section>'
+        + figures_inner + _footer(project, created_at, items) + '</section>'
     )
 
     # ── 正文章节（图表集在 outline 里独立成章，目录也会列出）──
@@ -752,7 +1046,8 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
         elif key == "risks":
             inner = _risks_html(outline, items)
         elif key == "appendix":
-            inner = _appendix_html(project, items, outline, stats, generated_at)
+            inner = _appendix_html(project, items, outline, stats, generated_at,
+                                   created_at)
         else:
             blocks = []
             for iid in ids:
@@ -766,7 +1061,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
             inner = "".join(blocks) or '<p class="missing">—（本章暂无可用条目）</p>'
         body_sections.append(
             f'<section class="page" id="sec-{idx}"><h1>{_esc(title)}</h1>'
-            f'{inner}{_footer(project, generated_at)}</section>'
+            f'{inner}{_footer(project, created_at, items)}</section>'
         )
     if not figures_inserted:
         body_sections.append(figures_section)
@@ -780,7 +1075,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
             '<p class="note">本报告为 AI 辅助整理的研究档案，不构成投资建议。'
             '报告中的每条数字均来自条目快照，可在附录条目中核对；'
             '缺失字段统一以「—」标注，未做估算。</p>'
-            f'{_footer(project, generated_at)}</section>'
+            f'{_footer(project, created_at, items)}</section>'
         )
 
     watermark_html = f'<div class="watermark">{_esc(watermark)}</div>' if watermark else ""
@@ -789,7 +1084,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'/>"
         "<meta name='robots' content='noindex,nofollow'/>"
-        f"<title>{_esc(project.get('title'))} · 研究记录</title>"
+        f"<title>{_esc(_display_title(project, items))} · 研究记录</title>"
         f"<style>{_CSS}</style></head><body>"
         f"{watermark_html}{cover}{toc}{''.join(body_sections)}{disclaimer}"
         "</body></html>"

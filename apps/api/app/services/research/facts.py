@@ -227,16 +227,34 @@ def extract_kpred_facts(row: Any, snapshot: Optional[dict] = None) -> dict:
 
     def factor_list() -> list[dict]:
         raw = payload.get("factors")
-        if not isinstance(raw, list):
-            return []
         out = []
-        for f in raw:
-            if isinstance(f, dict):
-                out.append({
-                    "name": f.get("name") or f.get("label") or f.get("key"),
-                    "score": f.get("score"),
-                })
+        if isinstance(raw, list):
+            for f in raw:
+                if isinstance(f, dict):
+                    score = f.get("score")
+                    out.append({
+                        "name": f.get("name") or f.get("label") or f.get("key"),
+                        "key": f.get("key"),
+                        "score": score,
+                        "weight": f.get("weight"),
+                        "contribution": f.get("contribution"),
+                        # 方向只由评分符号决定，代码计算，不让模型或前端猜。
+                        "direction": _factor_direction(score),
+                    })
+        if not out and html:
+            # 历史报告 payload_json 可能为空，因子明细仍在 content_html 里。
+            from app.services.research.report_renderer import _parse_factors_from_html
+            out = _parse_factors_from_html(html)
         return out
+
+    def prediction_list() -> list[dict]:
+        raw = payload.get("predictions")
+        if isinstance(raw, list) and raw:
+            return raw
+        if html:
+            from app.services.research.report_renderer import _parse_predictions_from_html
+            return _parse_predictions_from_html(html)
+        return []
 
     facts = {
         "symbol": (g("stock_code") or snapshot.get("symbol") or "").strip().upper() or None,
@@ -253,7 +271,7 @@ def extract_kpred_facts(row: Any, snapshot: Optional[dict] = None) -> dict:
         "source_task_id": g("task_id"),
         "source_session_id": g("session_id") or snapshot.get("session_id"),
         "factors": factor_list(),
-        "predictions": payload.get("predictions") if isinstance(payload.get("predictions"), list) else [],
+        "predictions": prediction_list(),
         "verbatim_quotes": [],
     }
     if g("summary_md"):
@@ -303,6 +321,18 @@ def extract_debate_facts(row: Any, snapshot: Optional[dict] = None) -> dict:
         "verbatim_quotes": _clean_quotes(g("content_md"), limit=4),
     }
     return _json_safe(facts)
+
+
+def _factor_direction(score: Any) -> Optional[str]:
+    """因子方向：评分 > 0 偏多，< 0 偏空，0 中性；缺失返回 None。"""
+    value = _to_float(score)
+    if value is None:
+        return None
+    if value > 0:
+        return "多"
+    if value < 0:
+        return "空"
+    return "中性"
 
 
 def _to_float(v: Any) -> Optional[float]:
