@@ -896,7 +896,7 @@ def _footer(project: dict, created_at: Any, items: Optional[list[dict]] = None) 
     return (
         '<div class="footer">'
         f'<span>{_esc(_display_title(project, items or []))} · AI 生成 · 仅供研究记录</span>'
-        f'<span>创建于 {_esc(_fmt_created(created_at))}</span>'
+        f'<span>报告创建 {_esc(_fmt_created(created_at))}</span>'
         '</div>'
     )
 
@@ -945,7 +945,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
             '<div class="meta">'
             f'<div>收录 {len(items)} 条研究 · {stats.get("assets", 0)} 张图表</div>'
             f'<div>数据截至：{_esc(data_span)}</div>'
-            f'<div>创建于 {_esc(_fmt_created(created_at))} · 由猎鹿人（Hunter）整理</div>'
+            f'<div>报告创建：{_esc(_fmt_created(created_at))} · 由猎鹿人（Hunter）整理</div>'
             f'<div>项目范围：{_esc(_display_scope(project, items))}</div>'
             '</div>'
             f'{_footer(project, created_at, items)}'
