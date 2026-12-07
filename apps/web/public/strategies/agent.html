@@ -8,7 +8,9 @@
   <link rel="icon" href="/icon.png" type="image/png" />
   <link rel="apple-touch-icon" href="/icon.png" />
   <!-- 悬停日K 用。版本与 screener.html / backtest.html 一致,别各引各的 -->
-  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+  <!-- ECharts 加载链 · jsdelivr 在境内常被 RST(ERR_CONNECTION_RESET):国内 npm 镜像优先 -->
+  <script src="https://registry.npmmirror.com/echarts/5.4.3/files/dist/echarts.min.js"></script>
+  <script>window.echarts || document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"><\/script>')</script>
   <style>
     /* 小鹿智能体 · 页面私有样式(前缀 ag-,沿用 data.html 的 dc- 惯例) */
     .ag-wrap{padding:0 20px 40px;display:flex;flex-direction:column;gap:14px}

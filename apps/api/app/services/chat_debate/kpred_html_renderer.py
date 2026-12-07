@@ -350,7 +350,9 @@ def render_kpred_html(pro_result: dict, stock_query: str = "") -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_e(title)} · Hunter</title>
 <style>{_HUNTER_CSS}</style>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<!-- ECharts 加载链 · jsdelivr 在境内常被 RST(ERR_CONNECTION_RESET):国内 npm 镜像优先 → jsdelivr 兜底 -->
+<script src="https://registry.npmmirror.com/echarts/5.5.1/files/dist/echarts.min.js"></script>
+<script>window.echarts || document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\\/script>')</script>
 </head>
 <body>
 <div class="wrap">

@@ -1434,7 +1434,9 @@ export function buildMacdReportHtml(data: any, chart: any | null, turnText?: str
 <div class="wrap">
 ${parts.join('\n')}
 </div>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<!-- ECharts 加载链 · jsdelivr 在境内常被 RST(ERR_CONNECTION_RESET):国内 npm 镜像优先 → jsdelivr 兜底 -->
+<script src="https://registry.npmmirror.com/echarts/5.5.1/files/dist/echarts.min.js"></script>
+<script>window.echarts || document.write('<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\\/script>')</script>
 <script>${scriptBody}</script>
 </body>
 </html>`
