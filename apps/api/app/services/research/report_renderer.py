@@ -839,15 +839,15 @@ def _fmt_created(value: Any) -> str:
 
 
 def _scope_code(project: dict, items: list[dict]) -> Optional[str]:
+    """只有「个股范围」的项目才补股票名称。
+
+    主题 / 大盘 / 月份项目里也可能收藏了带个股代码的条目，不能因此
+    把股票名硬塞进主题项目标题。
+    """
     key = str(project.get("scope_key") or "")
     if key.startswith("symbol:"):
         return key.split(":", 1)[1].strip().upper() or None
-    facts_sym = next(
-        (str(i.get("symbol") or (i.get("facts") or {}).get("symbol") or "").upper()
-         for i in items if i.get("symbol") or (i.get("facts") or {}).get("symbol")),
-        "",
-    )
-    return facts_sym or None
+    return None
 
 
 def _scope_symbol_name(project: dict, items: list[dict]) -> Optional[str]:
