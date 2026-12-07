@@ -11,14 +11,15 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   ArrowLeft, FileText, ListTree, Loader2, Download, Eye, Save,
-  Trash2, RefreshCw, AlertCircle, CheckCircle2,
+  Trash2, RefreshCw, AlertCircle, CheckCircle2, Share2, Camera, Copy, Check, X,
 } from 'lucide-react'
-import { HUNTER } from '../../../lib/hunter-theme'
+import { HUNTER } from '../../lib/hunter-theme'
 import {
-  buildOutline, createReport, deleteItem, downloadReportFile, fetchAssetObjectUrl,
-  getProject, patchItem, ResearchApiError,
+  buildOutline, createReport, createReportShare, deleteItem, downloadReportFile,
+  fetchAssetObjectUrl, getProject, getReportShare, patchItem, revokeReportShare,
+  captureResearchItem, ResearchApiError,
   type OutlineResponse, type ProjectDetail, type ResearchAsset,
-  type ResearchItem, type ResearchReport,
+  type ResearchItem, type ResearchReport, type ShareStatusResponse,
 } from '../../../chat/lib/researchClient'
 
 function fmt(value: any): string {
@@ -85,10 +86,18 @@ export default function ResearchProjectDetailPage() {
   const [noteDraft, setNoteDraft] = useState('')
   const [titleDraft, setTitleDraft] = useState('')
   const [saving, setSaving] = useState(false)
+  const [capturing, setCapturing] = useState(false)
   const [outlining, setOutlining] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const previewUrlRef = useRef<string | null>(null)
+
+  // 分享弹窗状态
+  const [shareModalOpen, setShareModalOpen] = useState(false)
+  const [shareLoading, setShareLoading] = useState(false)
+  const [shareStatus, setShareStatus] = useState<ShareStatusResponse | null>(null)
+  const [shareDays, setShareDays] = useState<number>(30)
+  const [shareCopied, setShareCopied] = useState(false)
 
   const selected = useMemo(
     () => project?.items.find((i) => i.id === selectedId) || null,
@@ -122,11 +131,8 @@ export default function ResearchProjectDetailPage() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      let token = localStorage.getItem('hunter_token')
-      if (!token) {
-        const { ensureLocalSession } = await import('../../../lib/localSession')
-        token = await ensureLocalSession()
-      }
+      // 生产仓没有 localSession（社区版单用户模式）；沿用全站 hunter_token + /login 流程。
+      const token = localStorage.getItem('hunter_token')
       if (cancelled) return
       if (!token) { router.push('/login'); return }
       setReady(true)
@@ -205,6 +211,88 @@ export default function ResearchProjectDetailPage() {
     } finally {
       setOutlining(false)
     }
+  }
+
+  const handleCaptureItem = async (itemId: string) => {
+    if (capturing) return
+    setCapturing(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await captureResearchItem(itemId)
+      if (res.new_asset_count > 0) {
+        setNotice(`已补齐 ${res.new_asset_count} 张图表`)
+      } else if (res.asset_count > 0) {
+        setNotice(`图表已存在（共 ${res.asset_count} 张）`)
+      } else {
+        setNotice(`未提取到图表: ${res.error || '未找到图表元素'}`)
+      }
+      await load()
+    } catch (e: any) {
+      setError(e?.message || String(e))
+    } finally {
+      setCapturing(false)
+    }
+  }
+
+  const handleOpenShare = async () => {
+    if (!report) return
+    setShareModalOpen(true)
+    setShareLoading(true)
+    try {
+      const status = await getReportShare(report.report_id)
+      setShareStatus(status)
+    } catch {
+      setShareStatus(null)
+    } finally {
+      setShareLoading(false)
+    }
+  }
+
+  const handleCreateShare = async () => {
+    if (!report) return
+    setShareLoading(true)
+    setError(null)
+    try {
+      const res = await createReportShare(report.report_id, shareDays)
+      setShareStatus({
+        is_shared: true,
+        short_id: res.short_id,
+        url: res.url,
+        published_at: res.published_at,
+        expires_at: res.expires_at,
+        view_count: res.view_count,
+        allow_download: res.allow_download,
+      })
+      setNotice('已生成分享链接')
+    } catch (e: any) {
+      setError(e?.message || String(e))
+    } finally {
+      setShareLoading(false)
+    }
+  }
+
+  const handleRevokeShare = async () => {
+    if (!report || !window.confirm('确定撤销该分享链接？撤销后旧链接将立即失效变 404。')) return
+    setShareLoading(true)
+    try {
+      await revokeReportShare(report.report_id)
+      setShareStatus((prev) => prev ? { ...prev, is_shared: false, url: null } : null)
+      setNotice('已撤销公开分享')
+    } catch (e: any) {
+      setError(e?.message || String(e))
+    } finally {
+      setShareLoading(false)
+    }
+  }
+
+  const handleCopyShareUrl = async () => {
+    if (!shareStatus?.url) return
+    try {
+      await navigator.clipboard.writeText(shareStatus.url)
+      setShareCopied(true)
+      setTimeout(() => setShareCopied(false), 1500)
+    } catch {}
   }
 
   const handleReport = async () => {
@@ -305,10 +393,15 @@ export default function ResearchProjectDetailPage() {
               margin: 0, fontFamily: HUNTER.SERIF, fontSize: 25,
               color: HUNTER.COPPER3, lineHeight: 1.3,
             }}>{project.title}</h1>
-            <div style={{ marginTop: 6, fontSize: 12.5, color: HUNTER.INK_F, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              <span>{project.item_count} 条 · {assetCount} 张图 · 导出 {includedCount} 条</span>
+            <div style={{ marginTop: 6, fontSize: 12.5, color: HUNTER.INK_F, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span>{project.item_count} 条研究 · {assetCount} 张图 · 导出 {includedCount} 条</span>
               {project.scope_label && <span>范围：{project.scope_label}</span>}
               {project.auto_created && <span>系统建议项目</span>}
+              {project.items.some((i) => (i.assets?.length || 0) === 0 && ['kpred', 'debate', 'artifact'].includes(i.source_kind)) && (
+                <span style={{ color: '#D97706', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <span>缺失图 {project.items.filter((i) => (i.assets?.length || 0) === 0 && ['kpred', 'debate', 'artifact'].includes(i.source_kind)).length} 条</span>
+                </span>
+              )}
             </div>
             {project.description && (
               <div style={{ marginTop: 6, fontSize: 12.5, color: HUNTER.INK_S }}>{project.description}</div>
@@ -327,10 +420,23 @@ export default function ResearchProjectDetailPage() {
               {generating ? '生成中…' : '生成研报'}
             </button>
             {report && (
-              <button type="button" className="rd-btn"
-                onClick={() => void downloadReportFile(report.report_id, `${project.title}-研报.html`)}>
-                <Download size={13} /> 下载 HTML
-              </button>
+              <>
+                <button type="button" className="rd-btn"
+                  onClick={() => void downloadReportFile(report.report_id, `${project.title}-研报.html`, 'html')}>
+                  <Download size={13} /> 下载 HTML
+                </button>
+                <button type="button" className="rd-btn"
+                  onClick={() => void downloadReportFile(report.report_id, `${project.title}-研报.pdf`, 'pdf')}>
+                  <Download size={13} /> 下载 PDF
+                </button>
+                <button type="button" className="rd-btn"
+                  onClick={() => void downloadReportFile(report.report_id, `${project.title}-研报.md`, 'md')}>
+                  <Download size={13} /> 下载 MD
+                </button>
+                <button type="button" className="rd-btn" onClick={handleOpenShare}>
+                  <Share2 size={13} /> 分享链接
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -425,7 +531,18 @@ export default function ResearchProjectDetailPage() {
                       {' · 数据时间 '}{fmt(selected.data_as_of)}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    {['kpred', 'debate', 'artifact'].includes(selected.source_kind) && (
+                      <button
+                        type="button"
+                        className="rd-btn"
+                        onClick={() => void handleCaptureItem(selected.id)}
+                        disabled={capturing}
+                        title="从快照 HTML 重新截取图表资产"
+                      >
+                        <Camera size={13} /> {capturing ? '截图中…' : '补图'}
+                      </button>
+                    )}
                     <button type="button" className="rd-btn" onClick={handleSaveItem} disabled={saving}>
                       <Save size={13} /> {saving ? '保存中…' : '保存'}
                     </button>
@@ -570,13 +687,101 @@ export default function ResearchProjectDetailPage() {
                     }} />
                 )}
                 <div style={{ fontSize: 11, color: HUNTER.INK_F, marginTop: 10, lineHeight: 1.6 }}>
-                  P0 只提供 HTML；PDF 需用浏览器打印。公开链接、LLM 摘要为 P1。
+                  支持 HTML / PDF / Markdown 导出与公开分享链接。
                 </div>
               </>
             )}
           </div>
         </div>
       </div>
+
+      {/* 分享管理弹窗 */}
+      {shareModalOpen && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 999, background: 'rgba(0,0,0,0.45)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
+        }}>
+          <div style={{
+            background: '#fff', borderRadius: HUNTER.R_LG, width: '100%', maxWidth: 480,
+            boxShadow: '0 10px 30px rgba(0,0,0,0.18)', overflow: 'hidden',
+          }}>
+            <div style={{
+              padding: '14px 18px', borderBottom: `1px solid ${HUNTER.LINE}`,
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            }}>
+              <span style={{ fontWeight: 700, fontSize: 14, color: HUNTER.INK }}>研报公开分享</span>
+              <button type="button" onClick={() => setShareModalOpen(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: HUNTER.INK_F }}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px' }}>
+              <div style={{ fontSize: 12.5, color: HUNTER.INK_S, marginBottom: 14 }}>
+                任何人凭链接均可查看本份研报自包含图文。请注意：研报将包含您在条目中填写的个人批注。
+              </div>
+
+              {shareStatus?.is_shared && shareStatus.url ? (
+                <div>
+                  <div style={{
+                    padding: '10px 12px', background: HUNTER.BG, border: `1px solid ${HUNTER.LINE}`,
+                    borderRadius: HUNTER.R_SM, fontSize: 12, marginBottom: 12, wordBreak: 'break-all',
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                  }}>
+                    <span>{shareStatus.url}</span>
+                    <button type="button" className="rd-btn" onClick={handleCopyShareUrl}>
+                      {shareCopied ? <Check size={12} color={HUNTER.SUCCESS} /> : <Copy size={12} />}
+                      {shareCopied ? '已复制' : '复制'}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: HUNTER.INK_F, marginBottom: 14 }}>
+                    已浏览 {shareStatus.view_count} 次 · {shareStatus.expires_at ? `到期时间: ${fmtTime(shareStatus.expires_at)}` : '永久有效'}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <button type="button" className="rd-btn" onClick={handleCreateShare} disabled={shareLoading}>
+                      重新生成链接
+                    </button>
+                    <button type="button" className="rd-btn" onClick={handleRevokeShare} disabled={shareLoading}
+                      style={{ color: HUNTER.UP, borderColor: '#F5C6CB' }}>
+                      撤销公开链接
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <div style={{ marginBottom: 14 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: HUNTER.INK_S, display: 'block', marginBottom: 6 }}>
+                      链接有效期
+                    </label>
+                    <select
+                      value={shareDays}
+                      onChange={(e) => setShareDays(Number(e.target.value))}
+                      style={{
+                        width: '100%', padding: '7px 9px', fontSize: 13,
+                        border: `1px solid ${HUNTER.LINE}`, borderRadius: HUNTER.R_SM,
+                        background: '#fff', outline: 'none',
+                      }}
+                    >
+                      <option value={7}>7 天</option>
+                      <option value={30}>30 天</option>
+                      <option value={90}>90 天</option>
+                      <option value={0}>永久有效</option>
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="button" className="rd-btn" onClick={() => setShareModalOpen(false)}>
+                      取消
+                    </button>
+                    <button type="button" className="rd-btn rd-btn-primary" onClick={handleCreateShare} disabled={shareLoading}>
+                      {shareLoading ? '生成中…' : '创建公开链接'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

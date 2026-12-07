@@ -32,11 +32,13 @@ if _HERMES_ROOT not in sys.path:
     sys.path.insert(0, _HERMES_ROOT)
 
 from app.services.chat_debate.stock_resolver import resolve_stock
-from app.services.chat_debate.kpred_html_renderer import render_kpred_html
+from app.services.chat_debate.kpred_html_renderer import (
+    build_kpred_chart_data,
+    render_kpred_html,
+)
 from app.services.database import get_conn
 
-from app.services.market_time import market_tz
-_CST = market_tz("CN_A")
+_CST = timezone(timedelta(hours=8))
 
 _RATE_LIMIT_WINDOW_SEC = 24 * 3600   # 24 h
 _RATE_LIMIT_MAX = 30                  # 24h 30 次 · 比 debate 宽松
@@ -66,21 +68,24 @@ def _save_kpred_report(
     summary_md: str,
     question: str,
     elapsed_sec: int,
+    payload_json: Optional[dict] = None,
 ) -> None:
     """保存 kpred 报告 · 失败仅 log 不阻塞主流程"""
     try:
         c = get_conn(); cur = c.cursor()
+        payload_str = json.dumps(payload_json or {}, ensure_ascii=False)
         cur.execute("""
             INSERT INTO chat_kpred.reports
               (task_id, user_id, session_id, stock_code, stock_name, days,
                composite_score, rating, adj_return_pct, content_html, summary_md,
-               question, elapsed_sec)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (task_id) DO NOTHING
+               question, elapsed_sec, payload_json)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+            ON CONFLICT (task_id) DO UPDATE SET
+               payload_json = EXCLUDED.payload_json
         """, (
             task_id, user_id, session_id, stock_code, stock_name, days,
             composite_score, rating, round(float(adj_return_pct), 2),
-            content_html, summary_md, question, elapsed_sec,
+            content_html, summary_md, question, elapsed_sec, payload_str,
         ))
         c.commit(); c.close()
     except Exception as e:
@@ -241,15 +246,15 @@ async def _worker(
 
         # 直接调 kpred.py 的 get_kpred_pro · 复用所有逻辑(含降级/重锚定/因子引擎)
         from app.routers.kpred import get_kpred_pro
-        # get_kpred_pro 需要 request · 我们没有 · 传 None 走 _optional_user_id fallback
-        t_pro = time.time()
+        t_kronos = time.time()
         logger.info("[chat_kpred:{}] before get_kpred_pro · ticker={} · days={}", task_id, ticker, days)
+        # get_kpred_pro 需要 request · 我们没有 · 传 None 走 _optional_user_id fallback
         pro_result = await get_kpred_pro(
             code=ticker,
             days=days,
             request=None,
         )
-        logger.info("[chat_kpred:{}] after get_kpred_pro · 耗时 {:.2f}s", task_id, time.time() - t_pro)
+        logger.info("[chat_kpred:{}] after get_kpred_pro · 耗时 {:.2f}s", task_id, time.time() - t_kronos)
 
         await emit("factor", 70, "8 因子加权计算...")
         await asyncio.sleep(0)   # 让 event loop 走一下 · 保证事件先推出去
@@ -273,6 +278,17 @@ async def _worker(
 
         elapsed = int(time.time() - t0)
 
+        # ── 组装结构化 payload_json（研报与事实抽取共用）──
+        kpred_payload = {
+            "chart": build_kpred_chart_data(pro_result),
+            "factors": pro.get("factors", []) or [],
+            "predictions": pro_result.get("predictions", []) or [],
+            "as_of": pro_result.get("last_date") or "",
+            "rating": rating,
+            "composite_score": composite,
+            "adj_return_pct": float(adj_ret),
+        }
+
         # ── 持久化 · 让刷新/切换 session 后仍可看到(Sprint H) ──
         _save_kpred_report(
             task_id=task_id,
@@ -288,6 +304,7 @@ async def _worker(
             summary_md=summary,
             question=question,
             elapsed_sec=elapsed,
+            payload_json=kpred_payload,
         )
 
         await emit("done", 100, summary, extra={

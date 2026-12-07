@@ -232,7 +232,10 @@ def extract_kpred_facts(row: Any, snapshot: Optional[dict] = None) -> dict:
         out = []
         for f in raw:
             if isinstance(f, dict):
-                out.append({"name": f.get("name"), "score": f.get("score")})
+                out.append({
+                    "name": f.get("name") or f.get("label") or f.get("key"),
+                    "score": f.get("score"),
+                })
         return out
 
     facts = {
@@ -255,6 +258,9 @@ def extract_kpred_facts(row: Any, snapshot: Optional[dict] = None) -> dict:
     }
     if g("summary_md"):
         facts["verbatim_quotes"] = _clean_quotes(str(g("summary_md")), limit=4)
+    capture = snapshot.get("capture")
+    if capture:
+        facts["asset_capture"] = capture
     return _json_safe(facts)
 
 

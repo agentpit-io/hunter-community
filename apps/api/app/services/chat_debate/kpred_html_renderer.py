@@ -14,8 +14,7 @@ from datetime import datetime, timezone, timedelta
 import json
 import html as _html
 
-from app.services.market_time import market_tz
-_CST = market_tz("CN_A")
+_CST = timezone(timedelta(hours=8))
 
 # 8 因子中文名(与 factor_engine.py FACTOR_LABELS 对齐)
 _FACTOR_LABELS = {
@@ -213,6 +212,34 @@ def _e(s) -> str:
     return _html.escape(str(s or ""))
 
 
+def build_kpred_chart_data(pro_result: dict) -> dict:
+    """从 ProResult 抽取图表所需数据模型（K 线 / 预测折线 / 日期）。"""
+    history = pro_result.get("history", []) or []
+    predictions = pro_result.get("predictions", []) or []
+    last_close = float(pro_result.get("last_close", 0.0) or 0)
+
+    hist_recent = history[-60:] if len(history) > 60 else history
+    all_bars = list(hist_recent) + list(predictions)
+    dates = [b.get("date", "") for b in all_bars]
+    candles = [
+        [float(b.get("open", 0)), float(b.get("close", 0)),
+         float(b.get("low", 0)), float(b.get("high", 0))]
+        for b in all_bars
+    ]
+    hist_count = len(hist_recent)
+    pred_close_line = [None] * (hist_count - 1) + [last_close] + [
+        float(b.get("close", 0)) for b in predictions
+    ] if hist_count > 0 else []
+
+    return {
+        "dates": dates,
+        "candles": candles,
+        "hist_count": hist_count,
+        "last_close": last_close,
+        "pred_close_line": pred_close_line,
+    }
+
+
 def render_kpred_html(pro_result: dict, stock_query: str = "") -> str:
     """
     ProResult → 完整独立 HTML 文档
@@ -255,27 +282,7 @@ def render_kpred_html(pro_result: dict, stock_query: str = "") -> str:
     adj_ret_class = "up" if adj_ret > 0 else "dn" if adj_ret < 0 else "neutral"
 
     # ── ECharts 数据 ──
-    hist_recent = history[-60:] if len(history) > 60 else history
-    all_bars = list(hist_recent) + list(predictions)
-    dates = [b.get("date", "") for b in all_bars]
-    candles = [
-        [float(b.get("open", 0)), float(b.get("close", 0)),
-         float(b.get("low", 0)), float(b.get("high", 0))]
-        for b in all_bars
-    ]
-    hist_count = len(hist_recent)
-    # 预测收盘价折线数据 · 前 hist_count-1 段填 null · 第 hist_count-1 位置放 last_close 与预测首根连接
-    # · 与 PC 版 /kpred/page.tsx 保持一致 · 即使蜡烛实体太小也能看到走势
-    pred_close_line = [None] * (hist_count - 1) + [last_close] + [
-        float(b.get("close", 0)) for b in predictions
-    ] if hist_count > 0 else []
-    chart_data = {
-        "dates": dates,
-        "candles": candles,
-        "hist_count": hist_count,
-        "last_close": last_close,
-        "pred_close_line": pred_close_line,
-    }
+    chart_data = build_kpred_chart_data(pro_result)
 
     # ── 因子行 ──
     factor_rows = []

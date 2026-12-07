@@ -25,7 +25,7 @@ DISCLAIMER = (
     "报告中的数据以各条目标注的数据时间为准，可能存在延迟或缺失；据此操作，风险自担。"
 )
 
-_RENDERER_VERSION = "research-html-1.0.0"
+_RENDERER_VERSION = "research-html-1.1.0"
 
 # 这些来源原本就带图表；收藏时没有图 = 真缺失。
 # 普通文字对话没有图是正常的，不能把它算成“原图缺失”。
@@ -112,16 +112,17 @@ figcaption{font-size:8.5pt;color:var(--muted);margin-top:3pt;}
 .watermark{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
   pointer-events:none;z-index:0;opacity:.06;font-size:56pt;color:var(--brand-deep);
   transform:rotate(-28deg);white-space:nowrap;}
-@page{size:A4;margin:14mm;
+@page{size:A4;margin:0;
   @bottom-center{content:"第 " counter(page) " 页 / 共 " counter(pages) " 页";
     font-size:8pt;color:#7A6F63;}}
 @media print{
   html,body{background:#fff;}
-  .page{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;}
+  .page{width:auto;min-height:0;margin:0;padding:14mm;box-shadow:none;}
   .page + .page{break-before:page;}
   .watermark{position:fixed;}
   h1,h2,h3,h4{break-after:avoid;}
   table,figure,.item,.conflict{break-inside:avoid;}
+  a{color:inherit;text-decoration:none;}
 }
 @media screen and (max-width:820px){
   .page{width:auto;min-height:0;padding:18px;margin:0 0 12px;}
@@ -410,7 +411,7 @@ def _asset_figure(asset: dict, cite: Optional[int], idx: int) -> str:
     )
 
 
-def _item_block(item: dict, cite: int, assets: list[dict]) -> str:
+def _item_block(item: dict, cite: int, fig_records: list[dict], figures_mode: str = "inline") -> str:
     facts = item.get("facts") or {}
     title = item.get("display_title") or item.get("title") or item.get("original_title") or "未命名条目"
     note = (item.get("user_note") or "").strip()
@@ -436,10 +437,14 @@ def _item_block(item: dict, cite: int, assets: list[dict]) -> str:
     if note:
         parts.append(f'<div class="note">用户批注：{_esc(note)}</div>')
     parts.append('<div class="excerpt">' + md_to_safe_html(content) + '</div>')
-    if not assets and _expects_assets(item):
+    if not fig_records and _expects_assets(item):
         parts.append('<p class="note">原图缺失：本条收藏未包含图表截图。</p>')
-    for i, a in enumerate(assets, 1):
-        parts.append(_asset_figure(a, cite, i))
+    if figures_mode == "inline":
+        for rec in fig_records:
+            parts.append(_asset_figure(rec["asset"], cite, rec["fig_num"]))
+    else:
+        for rec in fig_records:
+            parts.append(f'<p class="note">图表：{_esc(rec["caption"])}（见图 {rec["fig_num"]}）</p>')
     parts.append('</div>')
     return "".join(parts)
 
@@ -658,29 +663,75 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
     if options.get("include_toc", True):
         lis = []
         for idx, sec in enumerate(sections, 1):
+            if sec.get("key") == "figures":
+                cnt = sec.get("figure_count", stats.get("assets", 0))
+                cnt_str = f" · {cnt} 张图"
+            else:
+                cnt_str = f" · {len(sec.get('item_ids') or [])} 条"
             lis.append(
                 f'<li><span class="num">{_esc(sec.get("title", "").split("、")[0])}</span>'
                 f'<a href="#sec-{idx}">{_esc(sec.get("title"))}</a>'
-                f'<span class="note"> · {len(sec.get("item_ids") or [])} 条</span></li>'
+                f'<span class="note">{cnt_str}</span></li>'
             )
         toc = ('<section class="page"><h1>目录</h1><div class="toc"><ol>'
                + "".join(lis) + '</ol></div>'
                f'{_footer(project, generated_at)}</section>')
 
-    # ── 图表集（所有资产汇总，方案 8.1 第四节）────────────────
-    figures: list[str] = []
+    # ── 资产统一编号与映射 ────────────────────────────────────
+    figures_mode = options.get("figures_mode", "inline")
+    fig_records: list[dict] = []
     fig_no = 0
+    item_fig_map: dict[str, list[dict]] = {}
     for it in sorted(items, key=lambda x: cmap.get(str(x.get("id")), 9999)):
-        cite = cmap.get(str(it.get("id")))
+        iid = str(it.get("id"))
+        cite = cmap.get(iid)
+        item_fig_map[iid] = []
         for a in it.get("assets") or []:
             fig_no += 1
-            figures.append(_asset_figure(a, cite, fig_no))
-    if not figures:
-        figures.append('<p class="missing">—（本项目暂无图表资产；'
-                       '收藏时未提供截图，报告不生成占位图。）</p>')
+            rec = {
+                "fig_num": fig_no,
+                "asset": a,
+                "caption": a.get("caption") or f"图 {fig_no}",
+                "role": a.get("role") or "other",
+                "cite_no": cite,
+                "item_title": it.get("display_title") or it.get("title") or it.get("original_title") or "",
+                "item_id": iid,
+            }
+            fig_records.append(rec)
+            item_fig_map[iid].append(rec)
+
+    # ── 图表集章节内容 ────────────────────────────────────────
+    if figures_mode == "collection":
+        fig_elements = [
+            _asset_figure(r["asset"], r["cite_no"], r["fig_num"]) for r in fig_records
+        ]
+        figures_inner = "".join(fig_elements) if fig_elements else (
+            '<p class="missing">—（本项目暂无图表资产；收藏时未提供截图，报告不生成占位图。）</p>'
+        )
+    else:
+        if fig_records:
+            rows = []
+            for r in fig_records:
+                rows.append(
+                    "<tr>"
+                    f"<td>图 {r['fig_num']}</td>"
+                    f"<td>{_esc(r['caption'])}</td>"
+                    f"<td>{_esc(r['role'])}</td>"
+                    f"<td>{_esc(r['item_title'])}</td>"
+                    f"<td>[#{r['cite_no']}]</td>"
+                    "</tr>"
+                )
+            figures_inner = (
+                "<table><thead><tr><th style='width:12%'>图号</th><th>图注</th>"
+                "<th style='width:16%'>角色</th><th>来源条目</th><th style='width:12%'>引用号</th></tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody></table>"
+            )
+        else:
+            figures_inner = '<p class="missing">—（本项目暂无图表资产；收藏时未提供截图，报告不生成占位图。）</p>'
+
     figures_section = (
         '<section class="page"><h1>图表集</h1>'
-        + "".join(figures) + _footer(project, generated_at) + '</section>'
+        + figures_inner + _footer(project, generated_at) + '</section>'
     )
 
     # ── 正文章节（图表集在 outline 里独立成章，目录也会列出）──
@@ -697,7 +748,7 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
             inner = _scope_html(project, items, outline)
         elif key == "figures":
             figures_inserted = True
-            inner = "".join(figures)
+            inner = figures_inner
         elif key == "risks":
             inner = _risks_html(outline, items)
         elif key == "appendix":
@@ -709,7 +760,9 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
                 if not it:
                     continue
                 cite = cmap.get(iid, 0)
-                blocks.append(_item_block(it, cite, it.get("assets") or []))
+                blocks.append(_item_block(
+                    it, cite, item_fig_map.get(iid, []), figures_mode=figures_mode
+                ))
             inner = "".join(blocks) or '<p class="missing">—（本章暂无可用条目）</p>'
         body_sections.append(
             f'<section class="page" id="sec-{idx}"><h1>{_esc(title)}</h1>'
@@ -746,8 +799,8 @@ def render_report_html(payload: dict) -> tuple[str, dict]:
     return doc, stats
 
 
-def write_report_file(storage_key: str, html_text: str) -> int:
-    """把 HTML 写到私有目录，返回字节数。"""
+def write_report_bytes(storage_key: str, data: bytes) -> int:
+    """把任意字节写到私有目录，返回字节数。"""
     import os
     from app.services.research.assets import research_root
     root = os.path.abspath(research_root())
@@ -755,10 +808,14 @@ def write_report_file(storage_key: str, html_text: str) -> int:
     if not path.startswith(root + os.sep):
         raise ValueError("非法报告路径")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = html_text.encode("utf-8")
     with open(path, "wb") as f:
         f.write(data)
     return len(data)
+
+
+def write_report_file(storage_key: str, html_text: str) -> int:
+    """把 HTML 写到私有目录，返回字节数。"""
+    return write_report_bytes(storage_key, html_text.encode("utf-8"))
 
 
 def read_report_file(storage_key: str) -> Optional[bytes]:

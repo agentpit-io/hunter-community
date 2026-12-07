@@ -48,6 +48,7 @@ _PUBLIC_PREFIXES = (
     "/api/backtest/reversals", "/api/backtest/evolution/",
     # Anonymous artifact share links
     "/api/public/artifacts/",
+    "/api/public/research/reports/",
     "/api/public/chat_debate/stream/",
     "/api/public/chat_kpred/stream/",
     "/api/chat/skills/detail/",

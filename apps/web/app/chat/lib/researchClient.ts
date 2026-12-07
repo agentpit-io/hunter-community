@@ -194,9 +194,41 @@ export interface ResearchReport {
   outline: any
   audit_passed?: boolean | null
   html_bytes?: number
+  md_bytes?: number
+  pdf_bytes?: number
   generated_at?: string | null
   download_url: string
+  downloads?: {
+    html: string
+    pdf: string
+    md: string
+  }
   pdf_available?: boolean
+  share_short_id?: string | null
+  share_published_at?: string | null
+  share_expires_at?: string | null
+  share_view_count?: number
+}
+
+export interface ShareResponse {
+  short_id: string
+  url: string
+  published_at?: string | null
+  expires_at?: string | null
+  view_count: number
+  allow_download?: boolean
+}
+
+export interface ShareStatusResponse {
+  is_shared: boolean
+  short_id?: string | null
+  url?: string | null
+  published_at?: string | null
+  expires_at?: string | null
+  revoked_at?: string | null
+  view_count: number
+  last_viewed_at?: string | null
+  allow_download?: boolean
 }
 
 // ── 项目 ────────────────────────────────────────────────────────────────
@@ -309,14 +341,55 @@ export async function fetchAssetObjectUrl(assetId: string): Promise<string> {
   return URL.createObjectURL(blob)
 }
 
-export async function downloadReportFile(reportId: string, filename?: string): Promise<void> {
-  const blob = await fetchBlob(`/api/v1/research/reports/${encodeURIComponent(reportId)}/download`)
+export async function downloadReportFile(
+  reportId: string,
+  filename?: string,
+  format: 'html' | 'pdf' | 'md' = 'html',
+): Promise<void> {
+  const blob = await fetchBlob(
+    `/api/v1/research/reports/${encodeURIComponent(reportId)}/download?format=${encodeURIComponent(format)}`,
+  )
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename || 'research-report.html'
+  a.download = filename || `research-report.${format}`
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
 }
+
+export function createReportShare(
+  reportId: string,
+  expiresInDays: number = 30,
+  rotate: boolean = false,
+  allowDownload: boolean = true,
+): Promise<ShareResponse> {
+  return req('POST', `/api/v1/research/reports/${encodeURIComponent(reportId)}/share`, {
+    expires_in_days: expiresInDays,
+    rotate,
+    allow_download: allowDownload,
+  })
+}
+
+export function getReportShare(reportId: string): Promise<ShareStatusResponse> {
+  return req('GET', `/api/v1/research/reports/${encodeURIComponent(reportId)}/share`)
+}
+
+export function revokeReportShare(reportId: string): Promise<{ revoked: boolean }> {
+  return req('DELETE', `/api/v1/research/reports/${encodeURIComponent(reportId)}/share`)
+}
+
+export function captureResearchItem(itemId: string): Promise<{
+  item_id: string
+  already_captured: boolean
+  captured: boolean
+  asset_count: number
+  new_asset_count: number
+  assets: Array<{ role: string; caption: string }>
+  asset_capture: string
+  error?: string | null
+}> {
+  return req('POST', `/api/v1/research/items/${encodeURIComponent(itemId)}/capture`)
+}
+

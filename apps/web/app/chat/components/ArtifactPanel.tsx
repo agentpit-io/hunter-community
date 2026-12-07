@@ -62,6 +62,15 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
   const [iframeHeight, setIframeHeight] = useState<number>(800)
   const [collecting, setCollecting] = useState(false)
   const settledRef = useRef(false)
+  const [isMobile, setIsMobile] = useState(false)  // ← 移动端强制 100vw 覆盖
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(max-width: 768px)')
+    setIsMobile(mq.matches)
+    const on = () => setIsMobile(mq.matches)
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
 
   // 3.5s 后进入沉降态 · 允许精确匹配内容高度 · 消除底部空白
   useEffect(() => {
@@ -120,15 +129,18 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
   }, [copyMenuOpen])
 
   // 打开报告 · 拉发布状态
-  // Community 本地部署不启用发布功能 · 端点会 500(schema 未迁移) · 直接跳过调用
-  // useEffect(() => {
-  //   if (!isReport || !report?.sourceMessageId) return
-  //   getStatus(report.sourceMessageId).then(setArtifactStatus).catch(() => {})
-  // }, [isReport, report?.sourceMessageId])
+  useEffect(() => {
+    if (!isReport || !report?.sourceMessageId) return
+    getStatus(report.sourceMessageId).then(setArtifactStatus).catch(() => {})
+  }, [isReport, report?.sourceMessageId])
 
   if (!part && !report) return null
 
-  const width = fullscreen ? '95vw' : (isReport ? 'min(60vw, 900px)' : 460)
+  // mobile: 强制 100vw 覆盖屏幕(fullscreen 或非 fullscreen 都是全屏);desktop: 保留原逻辑
+  const width = isMobile
+    ? '100vw'
+    : (fullscreen ? '95vw' : (isReport ? 'min(60vw, 900px)' : 460))
+  const isFullOverlay = isMobile || fullscreen
 
   const isHtml = isReport && report?.artifactType === 'html' && !!report.htmlContent
 
@@ -211,31 +223,11 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
 
   /**
    * 收藏当前 Artifact 到研究项目。
-   *
-   * 图文结合的关键：先尝试用 html-to-image 截 iframe 的 body。iframe 是
-   * `sandbox="allow-scripts"`（没有 allow-same-origin），很可能读不到
-   * contentDocument —— 这时**不阻塞、不造假图**，只收藏文字并把
-   * capture='missing' 交给服务端记录，报告里会如实写「原图缺失」。
+   * 图表由服务端无头浏览器自动截取，不依赖前端读跨域 iframe。
    */
   const handleCollect = async () => {
     if (!isReport || !report || !onCollect || collecting) return
     setCollecting(true)
-    let dataUrl: string | null = null
-    if (isHtml) {
-      try {
-        const doc = iframeRef.current?.contentDocument
-        if (doc?.body) {
-          const { toPng } = await import('html-to-image')
-          dataUrl = await toPng(doc.body, {
-            pixelRatio: 2,
-            backgroundColor: '#ffffff',
-            cacheBust: true,
-          })
-        }
-      } catch (e) {
-        console.warn('[research] 前端截图失败，仅收藏文字', e)
-      }
-    }
 
     const mid = report.sourceMessageId || ''
     const sid = report.sessionId || ''
@@ -245,13 +237,13 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
         source_kind: 'kpred',
         source: { session_id: sid, message_id: mid, task_id: mid.slice('kpred_'.length) },
         // 正文由服务端按 task_id 回源，避免摘要覆盖完整报告
-        snapshot: { title: artifactTitle, capture: dataUrl ? 'client' : 'missing' },
+        snapshot: { title: artifactTitle },
       }
     } else if (mid.startsWith('debate_')) {
       payload = {
         source_kind: 'debate',
         source: { session_id: sid, message_id: mid, task_id: mid.slice('debate_'.length) },
-        snapshot: { title: artifactTitle, capture: dataUrl ? 'client' : 'missing' },
+        snapshot: { title: artifactTitle },
       }
     } else if (mid && sid) {
       payload = {
@@ -262,7 +254,6 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
           artifact_type: isHtml ? 'html' : 'markdown',
           content_md: report.markdown || report.text || '',
           ...(isHtml ? { content_html: report.htmlContent } : {}),
-          capture: dataUrl ? 'client' : (isHtml ? 'missing' : 'none'),
         },
       }
     } else {
@@ -274,17 +265,8 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
           artifact_type: isHtml ? 'html' : 'markdown',
           content_md: report.markdown || report.text || '',
           ...(isHtml ? { content_html: report.htmlContent } : {}),
-          capture: dataUrl ? 'client' : (isHtml ? 'missing' : 'none'),
         },
       }
-    }
-    if (dataUrl) {
-      payload.assets = [{
-        role: 'full_page',
-        data_url: dataUrl,
-        caption: `${artifactTitle} · 整页截图`,
-        meta: { capture: 'client' },
-      }]
     }
     onCollect(payload)
     setCollecting(false)
@@ -297,9 +279,7 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
     }
   }
 
-  // Community 本地部署不启用发布功能(需要 hunter_artifacts.published_artifact 表迁移)
-  // 如需启用 · 跑 db/migrations 后把 canPublish 改回条件表达式
-  const canPublish = false
+  const canPublish = isReport && !!report?.sourceMessageId
   const alreadyPublished = artifactStatus?.published
   const publishBlocked = artifactStatus?.republish_blocked
 
@@ -308,17 +288,18 @@ export default function ArtifactPanel({ part, report, onClose, onCollect }: Prop
     <aside
       className="artifact-panel"
       style={{
-        position: fullscreen ? 'fixed' : 'relative',
+        position: isFullOverlay ? 'fixed' : 'relative',
         top: 0,
         right: 0,
+        left: isMobile ? 0 : undefined,  // mobile 全屏覆盖
         width,
         height: '100vh',
         background: isReport ? '#ffffff' : '#faf9f4',
-        borderLeft: `1px solid ${HUNTER.LINE}`,
+        borderLeft: isMobile ? 'none' : `1px solid ${HUNTER.LINE}`,
         display: 'flex',
         flexDirection: 'column',
-        boxShadow: fullscreen ? '-20px 0 40px rgba(0,0,0,0.15)' : (isReport ? '-4px 0 16px rgba(30,20,10,0.05)' : 'none'),
-        zIndex: fullscreen ? 50 : 1,
+        boxShadow: isFullOverlay ? '-20px 0 40px rgba(0,0,0,0.15)' : (isReport ? '-4px 0 16px rgba(30,20,10,0.05)' : 'none'),
+        zIndex: isFullOverlay ? 50 : 1,
         transition: 'width 0.25s ease',
         flexShrink: 0,
       }}

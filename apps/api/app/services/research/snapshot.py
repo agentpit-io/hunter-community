@@ -21,8 +21,13 @@ from typing import Any, Optional
 
 from psycopg2.extras import RealDictCursor
 
+from loguru import logger
+
 from app.services.research import assets, facts as facts_mod, outline as outline_mod
 from app.services.research import projects as projects_mod
+from app.services.research import capture as capture_mod
+from app.services.research import markdown_renderer
+from app.services.research import pdf as pdf_mod
 from app.services.research import report_renderer, routing
 
 _VALID_KINDS = {"chat_message", "kpred", "debate", "artifact", "upload", "manual"}
@@ -397,12 +402,17 @@ def _insert_item(cur, owner: str, project_row: dict, prepared: dict,
     )
     existing = cur.fetchone()
     if existing:
+        cur.execute(
+            "SELECT count(*) AS n FROM hunter_research.item_asset WHERE item_id = %s",
+            (existing["id"],),
+        )
+        existing_assets = int(cur.fetchone()["n"])
         return {
             "item_id": str(existing["id"]),
             "project_id": str(pid),
             "duplicated": True,
             "title": existing.get("display_title") or existing.get("original_title"),
-            "asset_count": 0,
+            "asset_count": existing_assets,
             "captured_at": _iso(existing.get("captured_at")),
             "created_project": False,
             "scope_key": prepared["scope"]["scope_key"],
@@ -454,6 +464,7 @@ def _insert_item(cur, owner: str, project_row: dict, prepared: dict,
         cur, owner, str(pid), str(item_id), prepared["assets"]
     )
     projects_mod.touch_project(cur, pid, owner, 1)
+    facts = prepared.get("facts") or {}
     return {
         "item_id": str(item_id),
         "project_id": str(pid),
@@ -461,6 +472,8 @@ def _insert_item(cur, owner: str, project_row: dict, prepared: dict,
         "title": prepared["display_title"] or prepared["title"],
         "asset_count": len(saved_assets),
         "assets": saved_assets,
+        "asset_capture": facts.get("asset_capture"),
+        "asset_capture_error": facts.get("asset_capture_error"),
         "captured_at": _iso(row["captured_at"]),
         "created_project": False,
         "scope_key": prepared["scope"]["scope_key"],
@@ -470,18 +483,24 @@ def _insert_item(cur, owner: str, project_row: dict, prepared: dict,
 
 
 def collect(owner: str, body: dict, project_id: Optional[str] = None) -> dict:
-    """收藏一条。project_id 为空时按 scope_key 自动分拣。"""
+    """收藏一条。project_id 为空时按 scope_key 自动分拣。
+
+    补图在事务外、插入前完成：先回源 + 截图，再开写事务，避免收藏期间
+    长时间占着数据库连接。
+    """
     if project_id:
         body = {**body, "project_id": project_id}
     auto_create = body.get("auto_create")
     if auto_create is None:
         auto_create = True
 
+    prepared = prepare(owner, body)
+    prepared = capture_mod.enrich_prepared(prepared)
+
     conn = projects_mod.connect()
     try:
         with conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                prepared = prepare(owner, body, cur=cur)
                 project_row, created, _ = _resolve_target(
                     cur, owner, prepared, body, bool(auto_create)
                 )
@@ -570,18 +589,31 @@ def collect_batch(owner: str, body: dict, project_id: Optional[str] = None) -> d
 
     assignments: list[dict] = []
     results: list[dict] = []
+
+    # 预阶段：回源 + 补图（事务外完成，避免每条截图都占着数据库连接）。
+    prepared_rows: list[tuple[int, dict, Optional[dict], Optional[Exception]]] = []
+    for idx, item in enumerate(items):
+        item = dict(item or {})
+        if not auto_route:
+            item["project_id"] = project_id
+        try:
+            prepared = prepare(owner, item)
+            if not preview:
+                prepared = capture_mod.enrich_prepared(prepared)
+            prepared_rows.append((idx, item, prepared, None))
+        except CollectError as e:
+            prepared_rows.append((idx, item, None, e))
+
     conn = projects_mod.connect()
     try:
         with conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                for idx, item in enumerate(items):
-                    item = dict(item or {})
-                    if not auto_route:
-                        item["project_id"] = project_id
-                    try:
-                        prepared = prepare(owner, item, cur=cur)
-                    except CollectError as e:
-                        results.append({"index": idx, "status": "failed", "reason": str(e)})
+                for idx, item, prepared, prepare_error in prepared_rows:
+                    if prepare_error is not None or prepared is None:
+                        results.append({
+                            "index": idx, "status": "failed",
+                            "reason": str(prepare_error),
+                        })
                         continue
                     scope = prepared["scope"]
                     # 预览阶段绝不写库：即使 auto_create=true，也只把“将新建”写进 assignment。
@@ -685,9 +717,18 @@ def collect_batch(owner: str, body: dict, project_id: Optional[str] = None) -> d
 
 def create_report(owner: str, project_id: str, template: Optional[str] = None,
                   options: Optional[dict] = None) -> dict:
-    """同步生成 HTML 研报并落库（P0 不做异步队列 / PDF）。"""
+    """同步生成 HTML / Markdown 研报并落库；PDF 首次下载时生成。"""
     options = dict(options or {})
     pid = projects_mod._uuid(project_id)
+
+    # 兜底补图：最多 3 条、每条最多 8 秒，失败不阻塞报告生成。
+    try:
+        capture_mod.backfill_missing_for_project(
+            owner, str(pid), limit=3, timeout_ms=8000
+        )
+    except Exception as e:      # noqa: BLE001 — 补图失败不能让报告生不出来
+        logger.warning("[research] 报告前补图跳过: {}", e)
+
     conn = projects_mod.connect()
     try:
         with conn:
@@ -748,24 +789,37 @@ def create_report(owner: str, project_id: str, template: Optional[str] = None,
                 storage_key = f"{rel_dir}/{report_id}.html"
                 html_bytes = report_renderer.write_report_file(storage_key, doc)
 
+                md_doc, _ = markdown_renderer.render_report_markdown({
+                    "project": project,
+                    "items": items,
+                    "outline": ol,
+                    "options": options,
+                    "generated_at": generated_at,
+                })
+                md_key = f"{rel_dir}/{report_id}.md"
+                md_bytes = report_renderer.write_report_bytes(
+                    md_key, md_doc.encode("utf-8")
+                )
+
                 title = f"{project.get('title')} · 研报"
                 cur.execute(
                     """INSERT INTO hunter_research.report
                          (id, project_id, owner_user_id, title, template, status,
-                          outline, stats, html_storage_key, html_bytes, audit_passed,
+                          outline, stats, html_storage_key, html_bytes,
+                          md_storage_key, md_bytes, audit_passed,
                           audit_detail, generated_at, updated_at)
                        VALUES (%s, %s, %s, %s, %s, 'ready', %s::jsonb, %s::jsonb,
-                               %s, %s, TRUE, %s::jsonb, NOW(), NOW())
+                               %s, %s, %s, %s, TRUE, %s::jsonb, NOW(), NOW())
                        RETURNING *""",
                     (
                         report_id, proj_row["id"], owner, title,
                         template or project.get("default_template") or "equity_research_v1",
                         json.dumps(ol, ensure_ascii=False),
                         json.dumps(stats_doc, ensure_ascii=False),
-                        storage_key, html_bytes,
+                        storage_key, html_bytes, md_key, md_bytes,
                         json.dumps({
                             "model_generated_numbers": False,
-                            "note": "P0 报告未调用模型生成数字，全部取自条目 facts / content_json",
+                            "note": "报告未调用模型生成数字，全部取自条目 facts / content_json",
                         }, ensure_ascii=False),
                     ),
                 )
@@ -796,9 +850,10 @@ def create_report(owner: str, project_id: str, template: Optional[str] = None,
 
 
 def report_response(row: dict) -> dict:
+    rid = str(row["id"])
     return {
-        "report_id": str(row["id"]),
-        "id": str(row["id"]),
+        "report_id": rid,
+        "id": rid,
         "project_id": str(row["project_id"]),
         "title": row.get("title") or "",
         "template": row.get("template") or "equity_research_v1",
@@ -808,8 +863,19 @@ def report_response(row: dict) -> dict:
         "audit_passed": row.get("audit_passed"),
         "audit_detail": row.get("audit_detail") or {},
         "html_bytes": row.get("html_bytes"),
+        "md_bytes": row.get("md_bytes"),
+        "pdf_bytes": row.get("pdf_bytes"),
         "generated_at": _iso(row.get("generated_at")),
         "created_at": _iso(row.get("created_at")),
-        "download_url": f"/api/v1/research/reports/{row['id']}/download",
-        "pdf_available": False,
+        "download_url": f"/api/v1/research/reports/{rid}/download",
+        "downloads": {
+            "html": f"/api/v1/research/reports/{rid}/download?format=html",
+            "pdf": f"/api/v1/research/reports/{rid}/download?format=pdf",
+            "md": f"/api/v1/research/reports/{rid}/download?format=md",
+        },
+        "pdf_available": pdf_mod.pdf_available(),
+        "share_short_id": row.get("share_short_id"),
+        "share_published_at": _iso(row.get("share_published_at")),
+        "share_expires_at": _iso(row.get("share_expires_at")),
+        "share_view_count": row.get("share_view_count") or 0,
     }

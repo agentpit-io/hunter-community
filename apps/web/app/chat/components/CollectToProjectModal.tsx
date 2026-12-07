@@ -368,7 +368,7 @@ export default function CollectToProjectModal({ open, payload, onClose, onCollec
                 border: `1px solid ${HUNTER.LINE}`,
               }}>
                 将收藏：文字{assetCount ? ` + ${assetCount} 张图` : ''}
-                {captureMissing ? '（图表未截到，只收藏文字；不会生成假图）' : ''}
+                {captureMissing ? '（若为图表类内容，服务端将自动截图补齐）' : ''}
                 <br />
                 数据时间：{dataAsOf || '—（原报告未提供）'}
               </div>

@@ -19,9 +19,12 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.research import assets as assets_mod
+from app.services.research import capture as capture_mod
 from app.services.research import outline as outline_mod
+from app.services.research import pdf as pdf_mod
 from app.services.research import projects as projects_mod
 from app.services.research import report_renderer
+from app.services.research import share as share_mod
 from app.services.research import snapshot as snapshot_mod
 
 router = APIRouter(tags=["research"])
@@ -131,6 +134,12 @@ class OutlineIn(BaseModel):
 class ReportIn(BaseModel):
     template: str = "equity_research_v1"
     options: dict[str, Any] = Field(default_factory=dict)
+
+
+class ShareCreateIn(BaseModel):
+    expires_in_days: Optional[int] = 30
+    rotate: bool = False
+    allow_download: bool = True
 
 
 def _collect_body(body: CollectIn) -> dict:
@@ -252,6 +261,16 @@ def patch_item(item_id: str, body: ItemPatchIn, request: Request):
         raise _map_error(e)
 
 
+@router.post("/v1/research/items/{item_id}/capture")
+def capture_item_assets(item_id: str, request: Request):
+    try:
+        return capture_mod.capture_item(_uid(request), item_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        raise _map_error(e)
+
+
 @router.delete("/v1/research/items/{item_id}")
 def delete_item(item_id: str, request: Request):
     try:
@@ -332,23 +351,157 @@ def get_report(report_id: str, request: Request):
 
 
 @router.get("/v1/research/reports/{report_id}/download")
-def download_report(report_id: str, request: Request):
+def download_report(report_id: str, request: Request, format: str = "html"):
+    fmt = (format or "html").lower().strip()
     try:
         row = projects_mod.report_for_user(_uid(request), report_id)
     except Exception as e:
         raise _map_error(e)
-    data = report_renderer.read_report_file(row.get("html_storage_key") or "")
-    if data is None:
-        raise HTTPException(status_code=404, detail="报告文件不存在")
-    name = f"{row.get('title') or 'research-report'}.html"
-    ascii_name = "research-report.html"
+
+    title = row.get("title") or "research-report"
+    ascii_title = "research-report"
+
+    if fmt == "html":
+        data = report_renderer.read_report_file(row.get("html_storage_key") or "")
+        if data is None:
+            raise HTTPException(status_code=404, detail="报告文件不存在")
+        name = f"{title}.html"
+        return Response(
+            content=data,
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f"attachment; filename=\"{ascii_title}.html\"; "
+                    f"filename*=UTF-8''{quote(name, safe='')}"
+                ),
+                "Cache-Control": "private, no-store",
+            },
+        )
+
+    if fmt == "md":
+        data = report_renderer.read_report_file(row.get("md_storage_key") or "")
+        if data is None:
+            raise HTTPException(status_code=404, detail="Markdown 导出文件不存在")
+        name = f"{title}.md"
+        return Response(
+            content=data,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f"attachment; filename=\"{ascii_title}.md\"; "
+                    f"filename*=UTF-8''{quote(name, safe='')}"
+                ),
+                "Cache-Control": "private, no-store",
+            },
+        )
+
+    if fmt == "pdf":
+        try:
+            pdf_bytes, filename = pdf_mod.ensure_report_pdf(_uid(request), row)
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={
+                    "Content-Disposition": (
+                        f"attachment; filename=\"{ascii_title}.pdf\"; "
+                        f"filename*=UTF-8''{quote(filename, safe='')}"
+                    ),
+                    "Cache-Control": "private, no-store",
+                },
+            )
+        except pdf_mod.browser_mod.BrowserUnavailable as e:
+            raise HTTPException(status_code=503, detail={
+                "error": "PDF_RENDERER_UNAVAILABLE",
+                "message": "服务端 PDF 渲染引擎不可用，请使用浏览器打印",
+            })
+        except pdf_mod.browser_mod.CaptureFailed as e:
+            raise HTTPException(status_code=503, detail={
+                "error": e.code,
+                "message": str(e),
+            })
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"PDF 渲染失败: {e}")
+
+    raise HTTPException(status_code=400, detail="不支持的下载格式，仅支持 html / pdf / md")
+
+
+# ── 分享相关私有接口 ─────────────────────────────────────────────────────
+
+@router.post("/v1/research/reports/{report_id}/share")
+def create_report_share(report_id: str, body: ShareCreateIn, request: Request):
+    try:
+        return share_mod.create_share(
+            _uid(request),
+            report_id,
+            expires_in_days=body.expires_in_days,
+            rotate=body.rotate,
+            allow_download=body.allow_download,
+        )
+    except Exception as e:
+        raise _map_error(e)
+
+
+@router.get("/v1/research/reports/{report_id}/share")
+def get_report_share(report_id: str, request: Request):
+    try:
+        return share_mod.get_share(_uid(request), report_id)
+    except Exception as e:
+        raise _map_error(e)
+
+
+@router.delete("/v1/research/reports/{report_id}/share")
+def revoke_report_share(report_id: str, request: Request):
+    try:
+        return share_mod.revoke_share(_uid(request), report_id)
+    except Exception as e:
+        raise _map_error(e)
+
+
+# ── 公开分享接口（匿名免登录）──────────────────────────────────────────
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.get("/public/research/reports/{short_id}")
+def get_public_report(short_id: str, request: Request):
+    share_mod.check_rate_limit(_client_ip(request))
+    return share_mod.get_public_report_content(short_id)
+
+
+@router.get("/public/research/reports/{short_id}/pdf")
+def get_public_report_pdf(short_id: str, request: Request):
+    share_mod.check_rate_limit(_client_ip(request))
+    data, media_type, filename = share_mod.get_public_report_file(short_id, fmt="pdf")
+    ascii_name = "research-report.pdf"
     return Response(
         content=data,
-        media_type="text/html; charset=utf-8",
+        media_type=media_type,
         headers={
             "Content-Disposition": (
                 f"attachment; filename=\"{ascii_name}\"; "
-                f"filename*=UTF-8''{quote(name, safe='')}"
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            ),
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/public/research/reports/{short_id}/md")
+def get_public_report_md(short_id: str, request: Request):
+    share_mod.check_rate_limit(_client_ip(request))
+    data, media_type, filename = share_mod.get_public_report_file(short_id, fmt="md")
+    ascii_name = "research-report.md"
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{ascii_name}\"; "
+                f"filename*=UTF-8''{quote(filename, safe='')}"
             ),
             "Cache-Control": "private, no-store",
         },

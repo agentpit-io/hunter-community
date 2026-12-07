@@ -206,9 +206,14 @@ def build_outline(project: dict, items: list[dict]) -> dict:
             sec["title"] = _section_title(n, sec["title"])
 
     # 图表集：所有资产的汇总章节（报告结构要求独立可见，目录也要列出来）
+    total_assets = sum(len(it.get("assets") or []) for it in ordered)
     n += 1
-    sections.append({"key": "figures", "title": _section_title(n, "图表集"),
-                     "item_ids": [str(i["id"]) for i in ordered]})
+    sections.append({
+        "key": "figures",
+        "title": _section_title(n, "图表集"),
+        "item_ids": [str(i["id"]) for i in ordered if (i.get("assets") or [])],
+        "figure_count": total_assets,
+    })
 
     n += 1
     sections.append({"key": "risks", "title": _section_title(n, "风险与反证"),
@@ -225,7 +230,8 @@ def build_outline(project: dict, items: list[dict]) -> dict:
     asset_expected = {"kpred", "debate", "artifact", "upload"}
     stats = {
         "items": len(ordered),
-        "assets": sum(len(it.get("assets") or []) for it in ordered),
+        "assets": total_assets,
+        "figure_count": total_assets,
         # 只有“本该有图”的来源缺图才算缺失；纯文字对话没有图是正常的。
         "missing_assets": sum(
             1 for it in ordered
