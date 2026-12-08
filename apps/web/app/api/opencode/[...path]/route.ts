@@ -92,6 +92,52 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
+// ─── 配置接口的密钥脱敏 ──────────────────────────────────────
+//
+// opencode 的 /config 与 /config/providers 会把 provider 的 apiKey / key
+// 原样吐回来。这两个接口是「公共资源」不要求登录(前端首屏就要模型清单),
+// 结果任何人都能匿名拿到上游密钥。
+//
+// 模型选择器只用 id / name / models,不需要密钥,所以在 BFF 出口统一打码。
+// 只改返回给浏览器的内容,转发给 opencode 的请求不受影响。
+const SECRET_KEY_RE = /^(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|secret|password|key)$/i
+
+function redactSecrets(value: any): any {
+  if (Array.isArray(value)) return value.map(redactSecrets)
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {}
+    for (const [k, v] of Object.entries(value)) {
+      if (SECRET_KEY_RE.test(k) && typeof v === 'string' && v) out[k] = '***'
+      else out[k] = redactSecrets(v)
+    }
+    return out
+  }
+  return value
+}
+
+/** /config · /config/* · /api/config · /global/config —— 都可能带密钥 */
+function isConfigPath(segs: string[]): boolean {
+  return (
+    segs[0] === 'config' ||
+    (segs[0] === 'api' && segs[1] === 'config') ||
+    (segs[0] === 'global' && segs[1] === 'config')
+  )
+}
+
+async function forwardRedacted(req: Request, segs: string[]): Promise<Response> {
+  const upstream = await forward(req, segs)
+  if (!upstream.ok) return upstream
+  const ct = upstream.headers.get('content-type') || ''
+  if (!ct.includes('application/json')) return upstream
+  let data: any
+  try {
+    data = await upstream.json()
+  } catch {
+    return json({ error: 'bad_upstream', message: '配置解析失败' }, 502)
+  }
+  return json(redactSecrets(data), upstream.status)
+}
+
 // ─── 归属:全部委托给 hermes-api(它已有 JWT 中间件) ───────────────
 
 async function hermes(
@@ -429,7 +475,13 @@ async function handle(req: Request, segs: string[]): Promise<Response> {
   }
 
   // 非会话相关的公共资源(/agent /skill /config/* /doc …)原样转发
-  if (!sid && !collection) return forward(req, segs)
+  // 唯一例外:配置类**读**接口出口先脱敏 —— 它会把 provider 的 apiKey 一起返回
+  // (见 redactSecrets)。写接口(PATCH /global/config 等)原样转发,避免动到响应语义。
+  if (!sid && !collection) {
+    return isConfigPath(segs) && req.method === 'GET'
+      ? forwardRedacted(req, segs)
+      : forward(req, segs)
+  }
 
   if (!token) return json({ error: 'unauthorized', message: '需要登录' }, 401)
 
@@ -554,6 +606,11 @@ async function handle(req: Request, segs: string[]): Promise<Response> {
           const userProfile = sp.ok ? (sp.data?.system || '') : ''
 
           const baseSystem = `你是"猎鹿人 · Hunter" · 一位专业的中文金融投研助手。
+
+【模型 · 硬性 · 必须如实】
+- 你的底层模型是 ${process.env.CHAT_MODEL_LABEL || 'Google Gemini 3.8 Flash（模型 ID：gemini-3.8-flash）'}，由 Hunter 平台网关提供。
+- 用户问"你是什么模型 / 什么版本"时，直接用上面这句回答；不要说自己看不到配置，也不要猜成 DeepSeek、Gemini 4 Argon 或其它底座。
+- 平台没有提供的配置（参数量、训练数据等）就直说看不到，不要编。
 
 【语言 · 硬性】
 - **始终用中文** · 用户看到的所有内容都要是中文
