@@ -20,7 +20,7 @@ from typing import Any, Optional
 # 常见英文缩写，不能当成美股代码（否则 “AI”“MACD” 会被识别成标的）。
 _SYMBOL_STOPWORDS = {
     "AI", "US", "HK", "CN", "A", "K", "MA", "EMA", "SMA", "MACD", "RSI", "KDJ",
-    "BOLL", "ATR", "OBV", "PE", "PB", "PS", "ROE", "EPS", "DCF", "IPO", "CEO",
+    "BOLL", "ATR", "OBV", "PE", "PB", "PS", "PEG", "ROE", "EPS", "DCF", "IPO", "CEO",
     "GDP", "CPI", "PPI", "PMI", "ETF", "LOF", "REIT", "API", "HTML", "JSON",
     "SSE", "SZSE", "NYSE", "NASDAQ", "AMEX", "HUNTER", "KRONOS", "BUY", "SELL",
     "HOLD", "OK", "ID", "UI", "URL", "PDF", "PNG", "JPG", "WEBP",
