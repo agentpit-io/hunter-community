@@ -122,6 +122,7 @@ export default function ChatSidebar({ currentSessionId, onSelectSession, onNewSe
     }
   }
   const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState(false)
   const [creating, setCreating] = useState(false)
   const [showSkillMgr, setShowSkillMgr] = useState(false)
   // Tab 切换 · 一次只显对话或能力 · localStorage 持久 · 默认对话(最常用)
@@ -165,6 +166,7 @@ export default function ChatSidebar({ currentSessionId, onSelectSession, onNewSe
 
   const load = async () => {
     setLoading(true)
+    setLoadError(false)
     try {
       const list = await listSessions()
       // 按 updated 排序 · 新 → 旧
@@ -172,6 +174,7 @@ export default function ChatSidebar({ currentSessionId, onSelectSession, onNewSe
       setSessions(list)
     } catch (e) {
       console.error('[sidebar] listSessions:', e)
+      setLoadError(true)
     } finally {
       setLoading(false)
     }
@@ -524,6 +527,22 @@ export default function ChatSidebar({ currentSessionId, onSelectSession, onNewSe
           {loading && sessions.length === 0 ? (
             <div style={{ padding: '20px 12px', textAlign: 'center', color: HUNTER.INK_F, fontSize: 12 }}>
               加载中...
+            </div>
+          ) : loadError && sessions.length === 0 ? (
+            <div style={{ padding: '20px 12px', textAlign: 'center', color: HUNTER.INK_F, fontSize: 12 }}>
+              对话列表加载失败
+              <button
+                type="button"
+                onClick={() => void load()}
+                style={{
+                  display: 'block', margin: '8px auto 0', padding: '5px 12px',
+                  borderRadius: 8, border: `1px solid ${HUNTER.LINE}`, background: '#fff',
+                  color: HUNTER.THEME, fontSize: 12, fontWeight: 600,
+                  cursor: 'pointer', fontFamily: 'inherit',
+                }}
+              >
+                重试
+              </button>
             </div>
           ) : sessions.length === 0 ? (
             <div style={{ padding: '20px 12px', textAlign: 'center', color: HUNTER.INK_F, fontSize: 12 }}>

@@ -5,7 +5,7 @@
  * P0：条目列表 + 选中预览 + 确定性大纲 + 同步生成 / 预览 / 下载 HTML 研报。
  * 条目快照不可改；这里只改展示层（标题 / 批注 / 是否纳入导出）。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -33,6 +33,26 @@ function fmtSymbol(code: any, name: any): string {
   const n = fmt(name)
   if (c === '—') return '—'
   return n === '—' || n === c ? c : `${n}（${c}）`
+}
+
+/** 只列出真正抓到的条目事实；空字段直接不显示，避免整屏「—」噪声。 */
+function buildFactRows(item: any): { label: string; value: string }[] {
+  if (!item) return []
+  const f = item.facts || {}
+  const expected = f.expected_return_pct !== null && f.expected_return_pct !== undefined
+    && f.expected_return_pct !== '' ? `${f.expected_return_pct}%` : '—'
+  const asOf = fmt(item.data_as_of)
+  const rows: [string, string][] = [
+    ['标的', fmtSymbol(f.symbol || item.symbol, f.symbol_name || item.symbol_name)],
+    ['市场', fmt(f.market || item.market)],
+    ['评级 / 决策', fmt(f.rating || f.decision)],
+    ['综合评分', fmt(f.composite_score)],
+    ['预期收益', expected],
+    ['数据时间', asOf === '—' ? '—' : asOf + (f.data_as_of_source === 'created_at'
+      ? '（原始数据时间缺失，此为报告生成时间）' : '')],
+  ]
+  return rows.filter(([, value]) => value && value !== '—')
+    .map(([label, value]) => ({ label, value }))
 }
 
 function fmtTime(value?: string | null): string {
@@ -111,6 +131,7 @@ export default function ResearchProjectDetailPage() {
     () => project?.items.find((i) => i.id === selectedId) || null,
     [project, selectedId],
   )
+  const factRows = useMemo(() => buildFactRows(selected), [selected])
 
   const setPreview = (blobUrl: string | null) => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
@@ -562,21 +583,20 @@ export default function ResearchProjectDetailPage() {
                 </div>
 
                 <div style={{ marginTop: 14, display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 14 }}>
-                  <div>
-                    <div style={{ fontSize: 11, letterSpacing: '.12em', color: HUNTER.INK_F, fontWeight: 700, marginBottom: 6 }}>
-                      条目事实（报告只引用这里）
+                  {factRows.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: 11, letterSpacing: '.12em', color: HUNTER.INK_F, fontWeight: 700, marginBottom: 6 }}>
+                        条目事实（报告只引用这里）
+                      </div>
+                      <div className="rd-kv">
+                        {factRows.map((row) => (
+                          <Fragment key={row.label}>
+                            <b>{row.label}</b><span>{row.value}</span>
+                          </Fragment>
+                        ))}
+                      </div>
                     </div>
-                    <div className="rd-kv">
-                      <b>标的</b><span>{fmtSymbol(selected.facts?.symbol || selected.symbol, selected.facts?.symbol_name || selected.symbol_name)}</span>
-                      <b>名称</b><span>{fmt(selected.facts?.symbol_name || selected.symbol_name)}</span>
-                      <b>市场</b><span>{fmt(selected.facts?.market || selected.market)}</span>
-                      <b>评级 / 决策</b><span>{fmt(selected.facts?.rating || selected.facts?.decision)}</span>
-                      <b>综合评分</b><span>{fmt(selected.facts?.composite_score)}</span>
-                      <b>预期收益</b><span>{selected.facts?.expected_return_pct !== null && selected.facts?.expected_return_pct !== undefined ? `${selected.facts.expected_return_pct}%` : '—'}</span>
-                      <b>数据时间</b><span>{fmt(selected.data_as_of)}{selected.facts?.data_as_of_source === 'created_at' ? '（原始数据时间缺失，此为报告生成时间）' : ''}</span>
-                      <b>提取方式</b><span>{fmt(selected.facts?.extract_mode)}</span>
-                    </div>
-                  </div>
+                  )}
 
                   <div>
                     <div style={{ fontSize: 11, letterSpacing: '.12em', color: HUNTER.INK_F, fontWeight: 700, marginBottom: 6 }}>

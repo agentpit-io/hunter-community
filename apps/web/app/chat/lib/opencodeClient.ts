@@ -17,8 +17,19 @@ function authHeaders(): Record<string, string> {
   return headers
 }
 
-async function req<T = any>(method: string, path: string, body?: any): Promise<T> {
+async function req<T = any>(
+  method: string,
+  path: string,
+  body?: any,
+  opts?: { timeoutMs?: number },
+): Promise<T> {
   const url = `${BFF_BASE}${path}`
+  // 列表类请求必须有上限：上游半死时 fetch 可能一直挂着，侧边栏会永远停在「加载中...」。
+  // 聊天 POST 不设超时（本身可能跑 10 分钟）。
+  const controller = opts?.timeoutMs ? new AbortController() : null
+  const timer = controller
+    ? setTimeout(() => controller.abort(), opts?.timeoutMs || 0)
+    : null
   let res: Response
   try {
     res = await fetch(url, {
@@ -27,11 +38,16 @@ async function req<T = any>(method: string, path: string, body?: any): Promise<T
       body: body ? JSON.stringify(body) : undefined,
       credentials: 'same-origin',
       cache: 'no-store',
+      signal: controller?.signal,
     })
   } catch (e: any) {
-    // TypeError: Failed to fetch · 常见: 网络离线 · CORS · 服务端崩溃
+    const reason = e?.name === 'AbortError'
+      ? `请求超时（${Math.round((opts?.timeoutMs || 0) / 1000)} 秒）`
+      : (e?.message || String(e))
     console.error(`[opencodeClient] ${method} ${url} network err:`, e)
-    throw new Error(`网络请求失败 · ${method} ${path} · ${e?.message || e}`)
+    throw new Error(`网络请求失败 · ${method} ${path} · ${reason}`)
+  } finally {
+    if (timer) clearTimeout(timer)
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
@@ -70,7 +86,9 @@ async function req<T = any>(method: string, path: string, body?: any): Promise<T
 // ─── Sessions ───────────────────────────────────────
 
 export async function listSessions(): Promise<Session[]> {
-  const data = await req<Session[] | { data: Session[] }>('GET', '/session')
+  const data = await req<Session[] | { data: Session[] }>('GET', '/session', undefined, {
+    timeoutMs: 15_000,
+  })
   return Array.isArray(data) ? data : (data?.data ?? [])
 }
 

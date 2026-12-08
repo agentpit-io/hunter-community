@@ -319,6 +319,31 @@ def get_items(owner: str, project_id: str, include_excluded: bool = True,
         conn.close()
 
 
+def _fill_symbol_names(items: list[dict]) -> list[dict]:
+    """同一项目内同一标的，只要有一条抓到名称，就给缺失的兄弟条目补上。
+
+    对话类收藏经常只识别出代码（688111），名称在另一条深度报告里。
+    页面与导出的所有编码位置都应带名称，读取时按项目内事实补齐；
+    不写回数据库，快照本身保持原样。
+    """
+    names: dict[str, str] = {}
+    for it in items:
+        facts = it.get("facts") or {}
+        sym = str(it.get("symbol") or facts.get("symbol") or "").strip().upper()
+        name = str(it.get("symbol_name") or facts.get("symbol_name") or "").strip()
+        if sym and name and name.upper() != sym:
+            names.setdefault(sym, name)
+    for it in items:
+        facts = it.get("facts") or {}
+        sym = str(it.get("symbol") or facts.get("symbol") or "").strip().upper()
+        name = str(it.get("symbol_name") or facts.get("symbol_name") or "").strip()
+        if sym and sym in names and (not name or name.upper() == sym):
+            it["symbol_name"] = names[sym]
+            if isinstance(it.get("facts"), dict):
+                it["facts"]["symbol_name"] = names[sym]
+    return items
+
+
 def _items_for_project(cur, owner: str, pid, include_excluded: bool = True,
                        limit: int = 200, offset: int = 0) -> list[dict]:
     where = ["i.project_id = %s", "i.owner_user_id = %s", "i.deleted_at IS NULL"]
@@ -345,7 +370,9 @@ def _items_for_project(cur, owner: str, pid, include_excluded: bool = True,
     by_item: dict[str, list[dict]] = {}
     for a in cur.fetchall() or []:
         by_item.setdefault(str(a["item_id"]), []).append(asset_dict(a))
-    return [item_dict(i, by_item.get(str(i["id"]), [])) for i in items]
+    return _fill_symbol_names(
+        [item_dict(i, by_item.get(str(i["id"]), [])) for i in items]
+    )
 
 
 def get_item(owner: str, item_id: str) -> dict:
