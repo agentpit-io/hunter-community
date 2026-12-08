@@ -219,6 +219,7 @@ docker compose --profile fin up -d --remove-orphans
 | [`CHANGELOG.md`](./CHANGELOG.md) | `v3.0.0` 及历次版本完整更新日志 |
 | [`doc/产品说明书.md`](./doc/产品说明书.md) | 产品全功能说明书 |
 | [`docs/部署与运维.md`](./docs/部署与运维.md) | 硬件要求、安装、备份、升级回滚、安全与排障手册 |
+| [`docs/网络代理.md`](./docs/网络代理.md) | 容器连不上外网时的代理配置（`HTTP_PROXY_UPSTREAM` 等） |
 | [`docs/开发者指南.md`](./docs/开发者指南.md) | AtomCode 四个外部面、如何新增 SKILL / MCP / Hook |
 | [`docs/hooks-design.md`](./docs/hooks-design.md) | 五组领域 Hook 的设计原理与契约说明 |
 | [`docs/fork-patches.md`](./docs/fork-patches.md) | AtomCode 5.1.0 Fork 二进制补丁说明（系统提示词替换与工具裁剪） |
