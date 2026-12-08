@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { Copy, Check, Download, FileText } from 'lucide-react'
 import { useState } from 'react'
-import { HUNTER } from '../../lib/hunter-theme'
+import { HUNTER } from '../../../lib/hunter-theme'
 
 interface PublicReport {
   short_id: string
