@@ -118,7 +118,7 @@ export default function HomeHero({ onPick }: Props) {
               fontWeight: 400,
             }}
           >
-            您好，我是猎鹿人 · Hunter-AtomCode
+            您好，我是猎鹿人 · Hunter
           </h1>
           <p
             style={{

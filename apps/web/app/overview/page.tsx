@@ -69,7 +69,7 @@ function ChatHero() {
               lineHeight: 1.2,
             }}
           >
-            猎鹿人 · Hunter-AtomCode
+            猎鹿人 · Hunter
           </div>
           <div
             style={{

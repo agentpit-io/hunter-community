@@ -87,7 +87,7 @@ def probe_opencode() -> dict:
     if opencode_admin.is_atomcode_backend():
         base = opencode_admin.daemon_url()
         ok, detail, _ = _http(f"{base}/health")
-        return _item("opencode", "对话引擎 AtomCode Daemon", "ok" if ok else "fail",
+        return _item("opencode", "对话引擎", "ok" if ok else "fail",
                      detail if ok else f"连不上 {base} · {detail}",
                      "" if ok else "看日志：docker compose logs daemon --tail 50")
     base = os.getenv("OPENCODE_URL", "http://opencode:3901").rstrip("/")
@@ -113,7 +113,7 @@ def probe_opencode_to_api() -> dict:
         base = opencode_admin.daemon_url()
         headers = opencode_admin.daemon_headers()
         if not headers:
-            return _item("skill-sync", "AtomCode Daemon ↔ MCP 连通", "unknown",
+            return _item("skill-sync", "对话引擎 ↔ MCP 连通", "unknown",
                          "尚未读取到 /run/hca/daemon-token，跳过 MCP 状态探测")
         try:
             r = httpx.get(f"{base}/mcp/status", headers=headers, timeout=SCAN_PROBE_TIMEOUT)
@@ -122,12 +122,12 @@ def probe_opencode_to_api() -> dict:
                 total = len(servers)
                 connected = sum(1 for s in servers if isinstance(s, dict) and s.get("status") == "connected")
                 state = "ok" if (total > 0 and connected == total) else ("warn" if connected > 0 else "fail")
-                return _item("skill-sync", "AtomCode Daemon ↔ MCP 连通", state,
+                return _item("skill-sync", "对话引擎 ↔ MCP 连通", state,
                              f"MCP 服务已就绪 {connected}/{total} 个")
-            return _item("skill-sync", "AtomCode Daemon ↔ MCP 连通", "warn",
+            return _item("skill-sync", "对话引擎 ↔ MCP 连通", "warn",
                          f"daemon /mcp/status 返回 HTTP {r.status_code}")
         except Exception as e:  # noqa: BLE001
-            return _item("skill-sync", "AtomCode Daemon ↔ MCP 连通", "warn", f"{type(e).__name__}: {e}")
+            return _item("skill-sync", "对话引擎 ↔ MCP 连通", "warn", f"{type(e).__name__}: {e}")
 
     base = os.getenv("OPENCODE_URL", "http://opencode:3901").rstrip("/")
     key = os.getenv("HUNTER_INTERNAL_KEY", "")

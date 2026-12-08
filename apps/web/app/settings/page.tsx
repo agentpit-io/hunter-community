@@ -498,7 +498,7 @@ function LlmTab() {
         {diag && (
           <>
             <Row
-              label="对话引擎（AtomCode）快照"
+              label="对话引擎快照"
               value={
                 <span style={{ fontSize: 12.5 }}>
                   {(diag.engine_provider || diag.opencode_provider)?.reachable
@@ -637,9 +637,9 @@ function QuotaRows({ q }: { q: any }) {
 
 function AboutTab() {
   return (
-    <Card title="关于 Hunter-AtomCode">
+    <Card title="关于 Hunter">
       <p style={{ fontSize: 14, color: 'var(--text)', lineHeight: 1.7, margin: '0 0 12px' }}>
-        猎鹿人 · Hunter-AtomCode · 开源自部署金融 AI 平台 · Apache 2.0
+        猎鹿人 · Hunter · 开源自部署金融 AI 平台 · Apache 2.0
       </p>
       {/* 开源地址 —— 主仓在 GitCode(AtomGit 生态)，所以这里挂 AtomGit 的标。
           原图 244×78，按高度 24px 等比缩到 75×24。 */}
@@ -667,7 +667,7 @@ function TopBar({ me }: { me: Me | null }) {
     <header style={{ borderBottom: '1px solid var(--border)', padding: '12px 24px', display: 'flex', alignItems: 'center', gap: 12 }}>
       <Link href="/" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--text)', textDecoration: 'none' }}>
         <Activity size={18} style={{ color: 'var(--blue)' }} />
-        <span style={{ fontWeight: 600 }}>猎鹿人 · Hunter-AtomCode</span>
+        <span style={{ fontWeight: 600 }}>猎鹿人 · Hunter</span>
       </Link>
       <span style={{ flex: 1 }} />
       <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{me?.email}</span>

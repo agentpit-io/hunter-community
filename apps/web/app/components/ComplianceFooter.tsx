@@ -14,7 +14,7 @@ export default function ComplianceFooter() {
                       text-[10px] select-none"
            style={{ color: 'var(--text-muted)', opacity: 0.6 }}>
         <span className="pointer-events-auto">
-          Hunter-AtomCode · 开源(Apache 2.0)
+          Hunter · 开源(Apache 2.0)
         </span>
         <span>·</span>
         <a href="/legal/disclaimer" className="pointer-events-auto hover:underline"

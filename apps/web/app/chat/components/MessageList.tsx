@@ -181,8 +181,8 @@ function AssistantBlock({ children, modeNote }: { children: React.ReactNode; mod
           }}
         >
           {/* 回答署名 —— 品牌调整那一轮漏改的一处（用户 2026-09-22 20:50 提，I1 §1.3）。
-              全站统一写法是「猎鹿人 · Hunter-AtomCode」（layout.tsx / TopNav / Sidebar 同款）。*/}
-          猎鹿人 · Hunter-AtomCode
+              全站统一写法是「猎鹿人 · Hunter」（layout.tsx / TopNav / Sidebar 同款）。*/}
+          猎鹿人 · Hunter
         </div>
         {modeNote && (
           <div style={{ fontSize: 11, color: HUNTER.INK_F, marginTop: 3, marginBottom: 6 }}>

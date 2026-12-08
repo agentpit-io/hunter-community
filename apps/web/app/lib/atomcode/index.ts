@@ -165,7 +165,7 @@ function agentsView(): Array<Record<string, any>> {
   return [{
     name: '投研助手 · 审批档 build',
     description:
-      'AtomCode 这里切的是**审批档**（能否写文件），不是换助手 —— 全局生效，' +
+      '这里切的是**审批档**（能否写文件），不是换助手 —— 全局生效，' +
       '多人同时用时互相影响。本发行版只暴露 build 一档：工作区内写文件不弹审批，' +
       '真正的边界由 guard hook 守（只放行 reports/ 与 theses/）。',
     mode: 'primary',

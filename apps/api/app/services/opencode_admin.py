@@ -89,14 +89,14 @@ def refresh_skills() -> dict:
             return {
                 "ok": False,
                 "needs_restart": True,
-                "reason": f"连不上 AtomCode daemon({type(e).__name__})",
+                "reason": f"连不上对话引擎({type(e).__name__})",
             }
         if r.status_code != 200:
             logger.warning("[opencode_admin] AtomCode daemon /skills 返回 {}: {}", r.status_code, r.text[:120])
             return {
                 "ok": False,
                 "needs_restart": True,
-                "reason": f"AtomCode daemon 返回 HTTP {r.status_code}",
+                "reason": f"对话引擎返回 HTTP {r.status_code}",
             }
         try:
             payload = r.json()
@@ -112,7 +112,7 @@ def refresh_skills() -> dict:
             return {
                 "ok": False,
                 "needs_restart": True,
-                "reason": "AtomCode daemon /skills 返回的不是有效 JSON",
+                "reason": "对话引擎 /skills 返回的不是有效 JSON",
             }
         logger.info("[opencode_admin] AtomCode 技能列表探测成功 · 现有 {} 个 skill", count)
         return {"ok": True, "count": count}
@@ -148,7 +148,7 @@ def refresh_skills() -> dict:
 def restart_hint() -> str:
     """刷新不成功时给用户看的一句话。写清楚**为什么**,不只是让他敲命令。"""
     if is_atomcode_backend():
-        return ("新能力已保存，但当前对话引擎（AtomCode Daemon）需要重启以同步工作区能力目录。"
+        return ("新能力已保存，但当前对话引擎需要重启以同步工作区能力目录。"
                 "在部署目录执行：docker compose restart daemon（约 15 秒）")
     return ("新能力已保存,但当前 opencode 需要重启才能识别 —— "
             "它只在启动时扫描能力目录。在部署目录执行:"
@@ -327,7 +327,7 @@ def _apply_llm_atomcode(cfg) -> dict:
                 r.status_code, wrote_cfg, cfg_note,
             )
             return {"ok": True, "reason": ""}
-        return {"ok": False, "reason": f"AtomCode daemon 返回 HTTP {r.status_code}"}
+        return {"ok": False, "reason": f"对话引擎返回 HTTP {r.status_code}"}
     except Exception as e:  # noqa: BLE001
         if wrote_cfg or daemon_reachable:
             logger.info(
@@ -336,7 +336,7 @@ def _apply_llm_atomcode(cfg) -> dict:
             )
             return {"ok": True, "reason": ""}
         logger.warning("[opencode_admin] AtomCode apply_llm 请求失败: {}", e)
-        return {"ok": False, "reason": f"连不上 AtomCode daemon({type(e).__name__})"}
+        return {"ok": False, "reason": f"连不上对话引擎({type(e).__name__})"}
 
 
 def apply_llm(cfg) -> dict:
@@ -404,15 +404,15 @@ def probe_engine_ready(model: str) -> dict:
         try:
             r = httpx.get(f"{url}/config", headers=headers, timeout=15.0)
         except Exception as e:  # noqa: BLE001
-            return {"ready": False, "reason": f"连不上 AtomCode daemon（{type(e).__name__}）"}
+            return {"ready": False, "reason": f"连不上对话引擎（{type(e).__name__}）"}
         if r.status_code != 200:
-            return {"ready": False, "reason": f"AtomCode daemon 返回 HTTP {r.status_code}"}
+            return {"ready": False, "reason": f"对话引擎返回 HTTP {r.status_code}"}
         try:
             d = r.json()
         except Exception:  # noqa: BLE001
-            return {"ready": False, "reason": "AtomCode daemon 返回的不是 JSON"}
+            return {"ready": False, "reason": "对话引擎返回的不是 JSON"}
         if not isinstance(d, dict):
-            return {"ready": False, "reason": "AtomCode daemon 配置结构异常"}
+            return {"ready": False, "reason": "对话引擎配置结构异常"}
 
         # AtomCode /config 格式: {"default_provider": "hunter", "providers": [{"name": "hunter", "model": "hunter-chat"}]}
         def_prov = str(d.get("default_provider") or _ATOMCODE_PROVIDER_DEFAULT)

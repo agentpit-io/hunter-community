@@ -711,7 +711,7 @@ async def llm_logs_download(request: Request, ping: int = 0):
 
     lines = [
         "# ====================================================================",
-        "# Hunter-AtomCode 大模型调用与配置诊断日志（已自动脱敏 API Key 与对话正文）",
+        "# Hunter 大模型调用与配置诊断日志（已自动脱敏 API Key 与对话正文）",
         f"# 导出时间（上海）: {diag['generated_at']}",
         f"# 实例版本: v{diag['instance_version']}",
         "# ====================================================================",
@@ -722,7 +722,7 @@ async def llm_logs_download(request: Request, ping: int = 0):
         "## 二、网关模型映射表（/models）",
         json.dumps(diag["gateway_models"], ensure_ascii=False, indent=2),
         "",
-        "## 三、对话引擎（AtomCode）生效 Provider 与 MCP 状态快照",
+        "## 三、对话引擎生效 Provider 与 MCP 状态快照",
         json.dumps(diag["engine_provider"], ensure_ascii=False, indent=2),
     ]
     if diag.get("probe_ping") is not None:
