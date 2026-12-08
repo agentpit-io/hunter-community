@@ -634,6 +634,9 @@ def _session_groups(user_id: str, range_key: str, scope_all: bool,
                     now: Optional[datetime] = None) -> list[dict]:
     start = range_start(range_key, now)
     where, params = _scope(user_id, scope_all, start)
+    # 下面 JOIN 了 chat_session_owner，它也有 user_id 列；
+    # 不限定表别名会报 AmbiguousColumn。
+    where = where.replace("user_id =", "e.user_id =")
     where = where.replace("ts >=", "e.ts >=")
     if session_id:
         where += " AND e.session_id = %s"
