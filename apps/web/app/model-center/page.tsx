@@ -30,7 +30,7 @@ export default function ModelCenterPage() {
     if (st && !isFail(st)) {
       const llm: any = (st as any).llm || {}
       setModel(llm.display_name || llm.model || '未配置')
-      setMode(llm.builtin ? '官方内置额度' : llm.source === 'env' ? '自带服务商（.env）'
+      setMode(llm.builtin ? '官方内置额度（已停用）' : llm.source === 'env' ? '自带服务商（.env）'
         : llm.source === 'db' ? '自带服务商（网页）' : '未配置')
     }
     if (sum) setTodayCny(sum.cost_cny)

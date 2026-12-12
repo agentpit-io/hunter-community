@@ -572,6 +572,23 @@ function QuotaRows({ q }: { q: any }) {
     )
   }
   const d = q.quota || {}
+  // 2026-12-13 起平台对普通用户停用内置大模型：网关会返回 builtin_llm.enabled=false。
+  // 不再显示剩余量（没有额度可剩），只告诉用户怎么切到自己的模型。
+  if (d.builtin_llm && d.builtin_llm.enabled === false) {
+    return (
+      <>
+        <Row label="今日额度" value={
+          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>内置额度已停止提供</span>
+        } />
+        <Row label="怎么继续用" value={
+          <span style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+            到「设置 → 大模型 → 重新运行初始化向导」，选一家服务商并填入你自己的 API key
+            （任何 OpenAI 兼容服务都可以）。Hunter 平台 key 只用于工具能力，不受影响。
+          </span>
+        } />
+      </>
+    )
+  }
   const n = (x: any) => (Number.isFinite(Number(x)) ? Number(x).toLocaleString('en-US') : '—')
   const pct = (Number.isFinite(Number(d.limit_daily)) && Number(d.limit_daily) > 0
     && Number.isFinite(Number(d.remaining)))
@@ -614,7 +631,7 @@ function QuotaRows({ q }: { q: any }) {
           {d.exhausted && (
             <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--red)' }}>
               今天的内置额度已用完。到重置时间自动恢复;等不了就用「重新运行初始化向导」
-              换成你自己的大模型 key(任何 OpenAI 兼容服务都行),之后随时能切回来。
+              换成你自己的大模型 key(任何 OpenAI 兼容服务都行)。
             </div>
           )}
         </div>

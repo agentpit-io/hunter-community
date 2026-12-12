@@ -60,6 +60,9 @@ const GATEWAY_CODES: Record<string, string> = {
   input_too_large: '这次发过去的内容太长了',
   hunter_key_required: '这台实例还没填 Hunter 平台 key',
   model_not_allowed: '内置额度不支持这个模型名',
+  // 2026-12-13 起网关对普通用户整体停用内置大模型：注册不再赠送额度，
+  // 用户必须自己配置模型。这条会继续出现，直到实例改掉内置配置。
+  builtin_llm_disabled: '内置大模型额度已停止提供',
   // ── P3(2026-09-19)· 对外开放之后的两道全局闸门 ──
   // 两者的状态码都**不是** 5xx,否则 AI SDK 会判为可重试、无限转圈,
   // 这段中文又一个字都到不了界面(P2 踩过,见文件头)。

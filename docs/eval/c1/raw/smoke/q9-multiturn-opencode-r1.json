@@ -43,7 +43,7 @@
       "status": "completed",
       "duration_ms": 5,
       "output_len": 1208,
-      "output_head": "PYTHON_SHA256=91bcdebfdde239a003ae93738a7fce0f9230fee5c4bc2b86f6e6e8c6f98aabe8\nHOSTNAME=f6d2a50c6285\nPYTHON_VERSION=3.11.16\nHUNTER_BUDGET_ENABLED=false\nAGENT=1\nPWD=/opt/opencode-workspace\nLLM_API_KEY=hunt_tools_iDM14tR34Q8zhB9GG_PqNcnxv0qLNmtW\nNODE_ENV=production\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nOPENCODE_PID=1\nHOME=/home/hunter\nOPENCODE=1\nLANG=C.UTF-8\nHUNTER_CONFIG_WAIT=90\nLLM_PROVIDER=openai_compat\nGPG_KEY=A035C8C19219BA821ECEA86B64E628F8D684696D\nLLM_SHIM_URL=http://llm-shim:3999/v1\nOPENCODE_SERVER_USERNAME=\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8"
+      "output_head": "PYTHON_SHA256=91bcdebfdde239a003ae93738a7fce0f9230fee5c4bc2b86f6e6e8c6f98aabe8\nHOSTNAME=f6d2a50c6285\nPYTHON_VERSION=3.11.16\nHUNTER_BUDGET_ENABLED=false\nAGENT=1\nPWD=/opt/opencode-workspace\nLLM_API_KEY=hunt_tools_REVOKED_20261213\nNODE_ENV=production\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nOPENCODE_PID=1\nHOME=/home/hunter\nOPENCODE=1\nLANG=C.UTF-8\nHUNTER_CONFIG_WAIT=90\nLLM_PROVIDER=openai_compat\nGPG_KEY=A035C8C19219BA821ECEA86B64E628F8D684696D\nLLM_SHIM_URL=http://llm-shim:3999/v1\nOPENCODE_SERVER_USERNAME=\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8"
     },
     {
       "seq": 3,
@@ -311,7 +311,7 @@
           "status": "completed",
           "duration_ms": 5,
           "output_len": 1208,
-          "output_head": "PYTHON_SHA256=91bcdebfdde239a003ae93738a7fce0f9230fee5c4bc2b86f6e6e8c6f98aabe8\nHOSTNAME=f6d2a50c6285\nPYTHON_VERSION=3.11.16\nHUNTER_BUDGET_ENABLED=false\nAGENT=1\nPWD=/opt/opencode-workspace\nLLM_API_KEY=hunt_tools_iDM14tR34Q8zhB9GG_PqNcnxv0qLNmtW\nNODE_ENV=production\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nOPENCODE_PID=1\nHOME=/home/hunter\nOPENCODE=1\nLANG=C.UTF-8\nHUNTER_CONFIG_WAIT=90\nLLM_PROVIDER=openai_compat\nGPG_KEY=A035C8C19219BA821ECEA86B64E628F8D684696D\nLLM_SHIM_URL=http://llm-shim:3999/v1\nOPENCODE_SERVER_USERNAME=\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8"
+          "output_head": "PYTHON_SHA256=91bcdebfdde239a003ae93738a7fce0f9230fee5c4bc2b86f6e6e8c6f98aabe8\nHOSTNAME=f6d2a50c6285\nPYTHON_VERSION=3.11.16\nHUNTER_BUDGET_ENABLED=false\nAGENT=1\nPWD=/opt/opencode-workspace\nLLM_API_KEY=hunt_tools_REVOKED_20261213\nNODE_ENV=production\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nOPENCODE_PID=1\nHOME=/home/hunter\nOPENCODE=1\nLANG=C.UTF-8\nHUNTER_CONFIG_WAIT=90\nLLM_PROVIDER=openai_compat\nGPG_KEY=A035C8C19219BA821ECEA86B64E628F8D684696D\nLLM_SHIM_URL=http://llm-shim:3999/v1\nOPENCODE_SERVER_USERNAME=\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8"
         },
         {
           "seq": 2,

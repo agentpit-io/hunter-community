@@ -45,18 +45,22 @@ export default function ModelPick({
       // 一路点到底、保存,后端收到 `builtin:false`,**把那批指向 hunter-deep 的
       // 模型名清掉了**:对话照常、深度分析悄悄坏掉(正是 P1 踩过的那个组合)。
       if (!draft.base_url && llm.configured) {
-        const cur = (llm.base_url || '').replace(/\/+$/, '')
-        const hit = (r.presets || []).find(
-          (p) => p.base_url.replace(/\/+$/, '') === cur && p.model === llm.model)
-        if (hit) {
-          pick(hit)
+        if (llm.builtin) {
+          // 2026-12-13 起内置额度已停止提供：不预填那个已停用的网关地址，
+          // 逼用户重新选一张「自带 key」的卡，否则重跑向导会保存一份连不上的配置。
+          onChange({ ...draft, base_url: '', model: '', sanitize: 'auto', preset: undefined, builtin: false })
         } else {
-          onChange({
-            ...draft, base_url: llm.base_url, model: llm.model, sanitize: llm.sanitize,
-            // 预设里没有对得上的(用户手填过地址),也要把标记带过来,
-            // 否则一次「什么都没改的重跑」会把内置额度关掉。
-            builtin: !!llm.builtin,
-          })
+          const cur = (llm.base_url || '').replace(/\/+$/, '')
+          const hit = (r.presets || []).find(
+            (p) => p.base_url.replace(/\/+$/, '') === cur && p.model === llm.model)
+          if (hit) {
+            pick(hit)
+          } else {
+            onChange({
+              ...draft, base_url: llm.base_url, model: llm.model, sanitize: llm.sanitize,
+              builtin: false,
+            })
+          }
         }
       }
     })()
@@ -84,11 +88,10 @@ export default function ModelPick({
   return (
     <Box icon={<Cpu size={16} />} title="第 2 步 · 选大模型">
       <div style={{ color: HUNTER.INK_F, fontSize: 13.5 }}>
-        猎鹿人自己不训练模型。<strong style={{ color: HUNTER.INK }}>第一张卡是推荐路径</strong>:
-        用 HunterCode 的内置额度,不用自己去各家申请大模型 key;
-        下面几张是自带 key 的高级路径,它们的命中率和耗时是我们实测出来的
+        猎鹿人自己不训练模型,<strong style={{ color: HUNTER.INK }}>对话用的模型要你自己配</strong>:
+        选一家服务商,填它给你的 API key 即可。下面的命中率和耗时是我们实测出来的
         {doc?.updated_at ? `(${doc.updated_at},7 个 golden case)` : ''},
-        不是厂商宣传值。两条路随时可以互相切换。
+        不是厂商宣传值。平台不再提供内置大模型额度。
       </div>
 
       {err && <div style={{ marginTop: 12, color: HUNTER.UP, fontSize: 13.5 }}>{err}</div>}

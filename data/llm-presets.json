@@ -1,36 +1,8 @@
 {
-  "updated_at": "2026-09-19",
-  "source_doc": "docs/model-testing/model-compat-matrix.md · docs/builtin-llm/使用说明.md",
-  "note": "所有实测数值抄自 docs/model-testing/model-compat-matrix.md（2026-08-16 · 7 个 golden case）与 docs/env-samples/README.md；内置额度那张卡的数值抄自 docs/builtin-llm/P2-成果与测试报告.md（2026-09-19 · 测试服务器全新实例实测）。这里不写任何没有实测来源的数字：核对不上的字段一律留空，由向导第 3 步当场测出来。命中率是 7 个 case 里工具调用正确的个数，耗时是这 7 个 case 的单次平均延迟；内置额度那张卡的耗时口径不同（向导第 3 步三项检测的实测值），卡片上写明了。",
+  "updated_at": "2026-12-13",
+  "source_doc": "docs/model-testing/model-compat-matrix.md",
+  "note": "所有实测数值抄自 docs/model-testing/model-compat-matrix.md（2026-08-16 · 7 个 golden case）与 docs/env-samples/README.md。这里不写任何没有实测来源的数字：核对不上的字段一律留空，由向导第 3 步当场测出来。命中率是 7 个 case 里工具调用正确的个数，耗时是这 7 个 case 的单次平均延迟。2026-12-13 起平台不再提供内置大模型额度，向导只列自带 key 的服务商。",
   "presets": [
-    {
-      "id": "hunter-builtin",
-      "title": "使用 HunterCode 内置额度",
-      "vendor": "HunterCode 官方网关 · 不用自己找大模型 key",
-      "base_url": "https://hunter.agentpit.io/api/saas/llm/v1",
-      "model": "hunter-chat",
-      "sanitize": "0",
-      "tags": [
-        "推荐",
-        "不用自己找 key"
-      ],
-      "builtin": true,
-      "deep_model": "hunter-deep",
-      "tool_hit": "",
-      "avg_latency_s": null,
-      "tested_at": "2026-09-19",
-      "apply_url": "https://hunter.agentpit.io/dev/api-keys",
-      "key_hint": "就是 hunt_tools_ 开头的平台 key —— 和工具、数据源共用同一把，不需要第二把",
-      "notes": [
-        "只要一把免费的 Hunter 平台 key（约 30 秒申请），地址和模型名向导会自动填好。",
-        "向导这三项检测对着它实测 3 次:总耗时 4.87 / 5.16 / 5.16 秒（连通 0.71~0.77 秒、对话 1.98~2.41 秒、工具调用 1.95~2.47 秒）。下面那几张卡的「命中 x/7 · 单次平均 N 秒」是另一套 7 个 golden case 的口径，两者不可比。",
-        "每天有免费 token 额度，用完会在对话里用中文说清什么时候重置、怎么改用自带 key；额度不是断服。",
-        "深度分析自动走更强的 hunter-deep，不用你手工配模型变量。",
-        "隐私：网关只记 token 数与模型名，不记任何 prompt 与回复内容。使用前请读一遍《服务条款与可接受使用政策》（禁止转售、禁止当通用 API 用；额度与服务可能调整或下线）——卡片下方有链接，也见 docs/builtin-llm/服务条款.md。",
-        "想完全自给自足随时可以切回下面的「自带 key」，两条路互不影响。"
-      ],
-      "terms_url": "https://github.com/agentpit-io/hunter-community/blob/main/docs/builtin-llm/%E6%9C%8D%E5%8A%A1%E6%9D%A1%E6%AC%BE.md"
-    },
     {
       "id": "deepseek-v4-pro",
       "title": "DeepSeek v4 pro",

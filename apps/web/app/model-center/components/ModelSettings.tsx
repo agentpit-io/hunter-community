@@ -172,7 +172,7 @@ export default function ModelSettings() {
         <h2 style={h2}><Server size={15} /> 当前模式</h2>
         <div style={grid3}>
           <Fact label="模式" value={
-            llm.builtin ? '官方内置额度'
+            llm.builtin ? '官方内置额度（已停用）'
               : llm.source === 'env' ? '自带服务商（环境变量）'
               : llm.source === 'db' ? '自带服务商（网页配置）' : '未配置'
           } />

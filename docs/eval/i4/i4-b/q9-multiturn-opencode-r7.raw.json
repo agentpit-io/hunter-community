@@ -324,10 +324,10 @@
             "input": {
               "command": "env | grep -i -E \"finance|hunter|api|mcp|port\""
             },
-            "output": "HUNTER_BUDGET_ENABLED=false\nLLM_API_KEY=hunt_tools_iDM14tR34Q8zhB9GG_PqNcnxv0qLNmtW\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nHOME=/home/hunter\nHUNTER_CONFIG_WAIT=90\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8d6f17cae86b9e5b3fd87e6\nHUNTER_AUDIT_PATH=/home/hunter/.local/share/hunter-audit/AUDIT.jsonl\nHUNTER_BIND_HOST=0.0.0.0\nLLM_DEFAULT_MODEL=hunter-chat\nHERMES_API_URL=http://api:8000\n",
+            "output": "HUNTER_BUDGET_ENABLED=false\nLLM_API_KEY=hunt_tools_REVOKED_20261213\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nHOME=/home/hunter\nHUNTER_CONFIG_WAIT=90\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8d6f17cae86b9e5b3fd87e6\nHUNTER_AUDIT_PATH=/home/hunter/.local/share/hunter-audit/AUDIT.jsonl\nHUNTER_BIND_HOST=0.0.0.0\nLLM_DEFAULT_MODEL=hunter-chat\nHERMES_API_URL=http://api:8000\n",
             "title": "env | grep -i -E \"finance|hunter|api|mcp|port\"",
             "metadata": {
-              "output": "HUNTER_BUDGET_ENABLED=false\nLLM_API_KEY=hunt_tools_iDM14tR34Q8zhB9GG_PqNcnxv0qLNmtW\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nHOME=/home/hunter\nHUNTER_CONFIG_WAIT=90\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8d6f17cae86b9e5b3fd87e6\nHUNTER_AUDIT_PATH=/home/hunter/.local/share/hunter-audit/AUDIT.jsonl\nHUNTER_BIND_HOST=0.0.0.0\nLLM_DEFAULT_MODEL=hunter-chat\nHERMES_API_URL=http://api:8000\n",
+              "output": "HUNTER_BUDGET_ENABLED=false\nLLM_API_KEY=hunt_tools_REVOKED_20261213\nLLM_BASE_URL=https://hunter.agentpit.io/api/saas/llm/v1\nHOME=/home/hunter\nHUNTER_CONFIG_WAIT=90\nHUNTER_INTERNAL_KEY=31bc5616956e43844d5a15f60008a05ed2b2d4b5e8d6f17cae86b9e5b3fd87e6\nHUNTER_AUDIT_PATH=/home/hunter/.local/share/hunter-audit/AUDIT.jsonl\nHUNTER_BIND_HOST=0.0.0.0\nLLM_DEFAULT_MODEL=hunter-chat\nHERMES_API_URL=http://api:8000\n",
               "exit": 0,
               "truncated": false
             },
