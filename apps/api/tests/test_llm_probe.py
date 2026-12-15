@@ -82,6 +82,22 @@ class Fake:
                         f"该令牌无权使用模型：{body.get('model')}"}})
                 if mode == "empty":
                     return self._send(200, {"choices": [{"message": {"content": ""}}]})
+                if mode == "empty_length":
+                    return self._send(200, {"choices": [{"finish_reason": "length",
+                                                         "message": {"content": ""}}]})
+                if mode == "empty_reasoning":
+                    return self._send(200, {"choices": [{"finish_reason": "stop", "message": {
+                        "content": "", "reasoning_content": "先想一想再回答"}}]})
+                if mode == "reasoning_eats_budget":
+                    # 真实录制(火山方舟 deepseek-v4.1-flash,2026-09-29):max_tokens=16 时
+                    # 推理 token 吃光预算,content 为空、finish_reason=length;提到 512 正常返回。
+                    if (body.get("max_tokens") or 0) < 512:
+                        return self._send(200, {"choices": [{"finish_reason": "length", "message": {
+                            "content": "", "reasoning_content": "The user is asking me to reply..."}}],
+                            "usage": {"completion_tokens": 16,
+                                      "completion_tokens_details": {"reasoning_tokens": 16}}})
+                    return self._send(200, {"choices": [{"finish_reason": "stop",
+                                                         "message": {"content": "收到"}}]})
                 if mode == "no_balance":
                     return self._send(402, {"error": {"message": "Insufficient Balance"}})
                 if mode == "rate":
@@ -208,6 +224,28 @@ def test_chat_real_bad_key_still_bad_key(fake):
 def test_chat_empty_reply(fake):
     r = P.check_chat(fake({"chat": "empty"}).base, "sk-1", "m-1", [])
     assert not r["ok"] and r["code"] == "empty"
+
+
+def test_chat_empty_reply_names_length_cause(fake):
+    """finish_reason=length → 报错必须点名 max_tokens/推理吃光,不能只给猜测列表。"""
+    r = P.check_chat(fake({"chat": "empty_length"}).base, "sk-1", "m-1", [])
+    assert not r["ok"] and r["code"] == "empty"
+    assert "finish_reason=length" in r["message"], r["message"]
+
+
+def test_chat_empty_reply_names_reasoning_cause(fake):
+    """没有 finish_reason=length 但 reasoning 有内容 → 报错必须点名 reasoning 字段。"""
+    r = P.check_chat(fake({"chat": "empty_reasoning"}).base, "sk-1", "m-1", [])
+    assert not r["ok"] and r["code"] == "empty"
+    assert "写在了 reasoning 字段里" in r["message"], r["message"]
+
+
+def test_chat_reasoning_model_gets_enough_budget(fake):
+    """推理模型先吃 reasoning token 再写正文;max_tokens=16 会让探针误报"回复为空"。"""
+    f = fake({"chat": "reasoning_eats_budget"})
+    r = P.check_chat(f.base, "sk-1", "m-1", [])
+    assert r["ok"], r["message"]
+    assert f.requests[-1]["max_tokens"] >= 512
 
 
 def test_chat_no_balance(fake):

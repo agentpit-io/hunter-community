@@ -225,7 +225,8 @@ def check_chat(base_url: str, api_key: str, model: str, known_models: list) -> d
         "model": model,
         # 只发一条 user 消息 —— 见模块文档
         "messages": [{"role": "user", "content": "只回复两个字：收到"}],
-        "max_tokens": 16,
+        # 推理模型先吃 reasoning token 再写正文,预算太小会被思考过程吃光(见 issue #51)
+        "max_tokens": 512,
     }
     t0 = time.monotonic()
     try:
@@ -294,10 +295,17 @@ def check_chat(base_url: str, api_key: str, model: str, known_models: list) -> d
                 "reply": "", "warn": ""}
 
     if not text:
+        # 按证据归因,不猜:finish_reason=length → 预算被推理吃光;reasoning 有内容 → 写在 reasoning 字段
+        finish = str((d.get("choices") or [{}])[0].get("finish_reason") or "")
+        reasoning = str(msg0.get("reasoning_content") or msg0.get("reasoning") or "")
+        if finish == "length":
+            cause = "max_tokens 被推理过程吃光了（finish_reason=length），正文没写出来。"
+        elif reasoning.strip():
+            cause = "回复内容写在了 reasoning 字段里，正文为空。"
+        else:
+            cause = f"上游没有产出正文（finish_reason={finish or '未返回'}）。"
         return {"name": "对话", "ok": False, "elapsed_ms": ms, "code": "empty",
-                "message": "上游返回了 200，但回复内容是空的。"
-                           "常见原因是这个模型把内容放在了 reasoning 字段里，"
-                           "或者 max_tokens 被推理过程吃光了。",
+                "message": "上游返回了 200，但回复内容是空的。" + cause,
                 "reply": "", "warn": ""}
 
     warn = ""
