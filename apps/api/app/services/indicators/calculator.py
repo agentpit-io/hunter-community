@@ -159,8 +159,9 @@ def calculate_all_56_indicators(
         float(b["turnover_rate"]) if b.get("turnover_rate") is not None else None
         for b in bars
     ]
-    adv_issues = [int(b.get("advancing_issues") or 2500) for b in bars]
-    dec_issues = [int(b.get("declining_issues") or 2300) for b in bars]
+    # 0 家是真实值（普跌/普涨日），只有字段缺失才用默认家数
+    adv_issues = [int(b["advancing_issues"]) if b.get("advancing_issues") is not None else 2500 for b in bars]
+    dec_issues = [int(b["declining_issues"]) if b.get("declining_issues") is not None else 2300 for b in bars]
 
     series_map: dict[str, list[float | None]] = {}
     components_map: dict[str, dict[str, float | None]] = {}
