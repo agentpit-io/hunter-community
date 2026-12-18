@@ -390,17 +390,19 @@ def scale_predictions(
     else:
         ratio = factor_return / kronos_return if abs(kronos_return) > 0.001 else 1.0
 
-    blend_ratio = 0.4 + 0.6 * ratio
+    # 夹底:反号时 blend 不能为负,否则每根 bar 会被整体翻到基准价另一侧(high/low 互换)
+    blend_ratio = max(0.0, 0.4 + 0.6 * ratio)
 
     scaled = []
     for bar in predictions:
-        scaled.append({
-            **bar,
-            'open':  round(last_close + (bar['open']  - last_close) * blend_ratio, 2),
-            'high':  round(last_close + (bar['high']  - last_close) * blend_ratio, 2),
-            'low':   round(last_close + (bar['low']   - last_close) * blend_ratio, 2),
-            'close': round(last_close + (bar['close'] - last_close) * blend_ratio, 2),
-        })
+        new_open  = round(last_close + (bar['open']  - last_close) * blend_ratio, 2)
+        new_high  = round(last_close + (bar['high']  - last_close) * blend_ratio, 2)
+        new_low   = round(last_close + (bar['low']   - last_close) * blend_ratio, 2)
+        new_close = round(last_close + (bar['close'] - last_close) * blend_ratio, 2)
+        # 逐根重取极值,保证 high >= max(open, close)、low <= min(open, close)
+        new_high = max(new_high, new_open, new_close)
+        new_low  = min(new_low,  new_open, new_close)
+        scaled.append({**bar, 'open': new_open, 'high': new_high, 'low': new_low, 'close': new_close})
     return scaled
 
 
