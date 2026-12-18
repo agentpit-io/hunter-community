@@ -145,3 +145,15 @@ def test_signal_conflict_detection_bullish_trend_vs_overbought_rsi() -> None:
     assert res["indicators"]["RSI6"]["signal_state"] == "超买"
     conflict_types = [c["type"] for c in res["signal_conflicts"]]
     assert "趋势多头_VS_短线超买" in conflict_types
+
+
+def test_breadth_zero_issues_not_replaced_by_default() -> None:
+    """上涨/下跌家数为 0 是真实值（如普跌日上涨 0 家），不能被当成缺失替换成默认家数。"""
+    bars = build_deterministic_kline_series("600036.SH", adjustment="前复权", bars=30)
+    for b in bars:
+        b["advancing_issues"] = 0
+        b["declining_issues"] = 100
+
+    res = calculate_all_56_indicators(bars, adjustment="前复权", symbol="600036.SH")
+    assert res["indicators"]["ADL"]["value"] == -100.0 * len(bars)
+    assert res["indicators"]["ADR10"]["value"] == 0.0
