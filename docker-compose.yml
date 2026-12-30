@@ -99,6 +99,10 @@ services:
       HUNTER_SAAS_KRONOS_KEY: ${HUNTER_SAAS_KRONOS_KEY:-}
       HUNTER_SKILLS_DIR: /opt/hunter-skills
       HUNTER_USER_SKILLS_DIR: /opt/hunter-user-skills
+      # 启动器运行面板的「最近一次工具调用 / 今日深度分析」（issue #33）。
+      # 只读挂载 opencode 的工作区卷，读 hookd 追加写的 .atomcode/audit.jsonl。
+      # 读不到（卷还没建、hookd 关着）时接口回 null，不影响任何现有链路。
+      HUNTER_WORKSPACE_DIR: /opt/hunter-workspace
       AGENT_BACKEND: atomcode
       ATOMCODE_DAEMON_URL: http://daemon:13456
       ATOMCODE_TOKEN_FILE: /run/hca/daemon-token
@@ -117,6 +121,8 @@ services:
       - hunter_packages:/opt/hunter-packages
       - hunter_secrets:/opt/hunter-secrets
       - hunter_experiments:/var/lib/hunter/experiments
+      # 只读：只为读 .atomcode/audit.jsonl 里最近一次工具调用的摘要（issue #33）
+      - hunter_workspace:/opt/hunter-workspace:ro
     ports:
       - "${API_HOST_PORT:-8100}:8000"
 
