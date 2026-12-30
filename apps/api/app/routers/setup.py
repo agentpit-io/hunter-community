@@ -48,6 +48,7 @@ from app.services import (
     market_time,
     opencode_admin,
     runtime_config,
+    setup_facts,
     setup_guard,
     setup_probe,
 )
@@ -136,6 +137,9 @@ async def status(request: Request):
     """
     src = setup_guard.source_of(request)
     token_cfg = setup_guard.token_configured()
+    # 启动器运行面板的「数据源」卡（issue #33）：只要一个计数，免登录。
+    # 读不到就是 None —— 启动器把「拿不到」和「0 条」分开显示。
+    sources_count = await run_in_threadpool(setup_facts.user_sources_count)
 
     # 未鉴权也要能回答「要不要进向导 / 要不要先输口令」—— 否则前端无从判断。
     # 这一段**只暴露布尔量**，不含地址、不含 key。
@@ -155,6 +159,8 @@ async def status(request: Request):
             "llm": {"source": cfg_min.source, "configured": cfg_min.configured},
             "setup": {"completed_at": runtime_config.get_str(runtime_config.K_SETUP_DONE)},
             "single_user": _single_user(),
+            # 未鉴权分支同样要给：启动器手里没有 JWT，它读的就是这一支。
+            "user_sources_count": sources_count,
         }
 
     cfg = runtime_config.llm()
@@ -186,6 +192,8 @@ async def status(request: Request):
             "builtin": runtime_config.builtin(),
         },
         "data_supply": hunter_key_state,
+        # 自有数据源接入数（issue #33）· 只读计数，不含任何源地址与 key
+        "user_sources_count": sources_count,
         "setup": {
             "completed_at": done_at,
             # 该不该自动进向导：没配大模型、也没人说过「稍后配置」
@@ -750,3 +758,34 @@ async def llm_logs_download(request: Request, ping: int = 0):
         },
     )
 
+
+# ── 9. 启动器运行面板 · 只读事实（issue #33）─────────────────────────
+#
+# 这三个 handler **不调 `_guard`**，和这个前缀下的其余端点不同。理由：
+# issue #33 要的就是「免登录只读」（单用户自部署，api 只绑 127.0.0.1），
+# 启动器手里没有 JWT、也不该替用户造一个。它们只回计数 / 开关状态 /
+# 工具名与股票代码 —— 不含 key、不含地址、不含对话正文与持仓明细，
+# 和 `/api/catalog/*` 那条先例同一口径（只描述状态，不含凭证）。
+#
+# 读不到一律 `None`，**不填 0** —— 启动器把「拿不到」和「就是 0」分开显示。
+
+@router.get("/metrics/daily")
+async def metrics_daily():
+    """今日对话轮次与深度分析次数（issue #33 第 1 条）。"""
+    return await run_in_threadpool(setup_facts.daily_metrics)
+
+
+@router.get("/brief/status")
+async def brief_status():
+    """晨报开关 / 推送时间 / 渠道 / 上次发送时间（issue #33 第 2 条）。
+
+    开源版没有晨报调度与发送方，四项如实给 `None`（详见
+    `services/setup_facts.py::brief_status` 的说明）。
+    """
+    return setup_facts.brief_status()
+
+
+@router.get("/last-tool-call")
+async def last_tool_call():
+    """最近一次工具调用的摘要（issue #33 第 4 条）。"""
+    return await run_in_threadpool(setup_facts.last_tool_call)
